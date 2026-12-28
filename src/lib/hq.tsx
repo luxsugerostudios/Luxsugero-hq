@@ -45,7 +45,7 @@ import {
   mapAttachment,
   mapTask,
 } from "./map";
-import { BUCKET_IDS } from "./orbit";
+import { activePeople, BUCKET_IDS } from "./orbit";
 import { mapPipeline } from "./pipeline";
 import { checkerFor, personOf } from "./proof";
 import { buildPublicSnapshot, snapshotContentKey } from "./publicSnapshot";
@@ -168,7 +168,10 @@ export function HqProvider({ children }: { children: ReactNode }) {
   const services = configured ? getServices() : null;
   const [user, setUser] = useState<User | null>(null);
   const [phase, setPhase] = useState<Phase>(configured ? "connecting" : "unconfigured");
-  const [data, setData] = useState<DashboardData>(() => loadSeed());
+  const [data, setData] = useState<DashboardData>(() => {
+    const seed = loadSeed();
+    return { ...seed, people: activePeople(seed.people) };
+  });
   const [actionError, setActionError] = useState<string | null>(null);
   const [proofFolders, setProofFolders] = useState<FolderMap>({});
   const [rolesDoc, setRolesDoc] = useState<RolesDoc | null>(null);
@@ -256,7 +259,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
       settled = true;
       setData((prev) => ({
         ...prev,
-        people: buffer.people,
+        people: activePeople(buffer.people),
         tasks: buffer.tasks,
         agents: buffer.agents,
         brands: buffer.brands,
@@ -270,7 +273,8 @@ export function HqProvider({ children }: { children: ReactNode }) {
       failed = true;
       const denied = codeOf(error).includes("permission-denied");
       setPhase(denied ? "denied" : "unreachable");
-      setData(loadSeed());
+      const seed = loadSeed();
+      setData({ ...seed, people: activePeople(seed.people) });
     };
 
     const listen = (

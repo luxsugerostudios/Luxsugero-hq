@@ -1,5 +1,5 @@
 import { diffDays, isOverdue } from "./dates.ts";
-import { firstName, orgSeat } from "./orbit.ts";
+import { firstName, formerName, orgSeat } from "./orbit.ts";
 import { KRAYA_LABEL, type KrayaBrand } from "./pipeline.ts";
 import type { Person, PipelineBoard, Task } from "./types.ts";
 
@@ -11,7 +11,9 @@ function personLabel(ownerId: string, people: Person[]): string | null {
   const seat = orgSeat(ownerId);
   if (seat) return firstName(seat.name) || null;
   const person = people.find((item) => item.id === ownerId);
-  return person ? firstName(person.name) || null : null;
+  if (person) return firstName(person.name) || null;
+  const former = formerName(ownerId);
+  return former ? firstName(former) || null : null;
 }
 
 function stageCount(board: PipelineBoard, pattern: RegExp): number | null {

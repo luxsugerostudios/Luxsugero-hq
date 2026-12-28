@@ -2,14 +2,12 @@
   "people": [
     { "id": "hari-om", "name": "Hari Om", "role": "Project & sales head", "order": 1 },
     { "id": "shrishti", "name": "Shrishti", "role": "Marketing head", "order": 2 },
-    { "id": "debo", "name": "Debo", "role": "Content / marketing", "order": 3 },
-    { "id": "siddhant", "name": "Siddhant", "role": "", "order": 4 },
-    { "id": "intikhab", "name": "Intikhab", "role": "", "order": 5 },
-    { "id": "mayank", "name": "Mayank", "role": "", "order": 6 },
-    { "id": "megha", "name": "Megha", "role": "", "order": 7 },
-    { "id": "everyone", "name": "Everyone", "role": "Shared", "order": 8 },
-    { "id": "unassigned", "name": "Unassigned", "role": "Inbox", "order": 9 },
-    { "id": "gaurav", "name": "Gaurav", "role": "Luxskybox sales lead, international clients", "order": 10 }
+    { "id": "intikhab", "name": "Intikhab", "role": "", "order": 3 },
+    { "id": "mayank", "name": "Mayank", "role": "", "order": 4 },
+    { "id": "sarthak", "name": "Sarthak", "role": "Content Intern", "order": 5 },
+    { "id": "everyone", "name": "Everyone", "role": "Shared", "order": 6 },
+    { "id": "unassigned", "name": "Unassigned", "role": "Inbox", "order": 7 },
+    { "id": "gaurav", "name": "Gaurav", "role": "Luxskybox sales lead, international clients", "order": 8 }
   ],
   "tasks": [
     {
@@ -37,7 +35,7 @@
     {
       "id": "task-class-report",
       "title": "Share yesterday's class report",
-      "ownerId": "siddhant",
+      "ownerId": "unassigned",
       "givenDate": "2026-11-10",
       "dueDate": null,
       "status": "open",
@@ -47,8 +45,8 @@
     },
     {
       "id": "task-debo-class",
-      "title": "Coordinate with Debo after content creation class",
-      "ownerId": "siddhant",
+      "title": "Coordinate after content creation class",
+      "ownerId": "unassigned",
       "givenDate": "2026-11-10",
       "dueDate": null,
       "status": "open",
@@ -102,7 +100,7 @@
     },
     {
       "id": "task-megha-leads",
-      "title": "Coordinate with Megha on leads",
+      "title": "Coordinate on leads",
       "ownerId": "unassigned",
       "givenDate": "2026-11-10",
       "dueDate": null,

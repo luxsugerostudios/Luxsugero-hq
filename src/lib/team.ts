@@ -12,7 +12,7 @@ export type Profile = {
   brands: BrandId[];
   /** Words in a task title that point to this person's work. */
   skills: string[];
-  /** Names people use for this person. A title like "... (Madhav)" goes to them. */
+  /** Names people use for this person. A title like "... (Hari)" goes to them. */
   names: string[];
   /** Only receives tasks that match a skill (no general overflow). */
   matchOnly?: boolean;
@@ -71,11 +71,11 @@ export const TEAM: Profile[] = [
     skills: ["post", "schedule", "research", "collect", "follow up", "follow-up", "upload", "caption", "hashtag", "competitor", "data entry"],
   },
   {
-    id: "debo",
-    names: ["debo", "devo", "madhav"],
-    role: "Content head: content creation and editing",
+    id: "sarthak",
+    names: ["sarthak"],
+    role: "Content intern: content creation and editing",
     departments: ["content"],
-    level: "head",
+    level: "trainee",
     brands: [],
     skills: ["content", "video", "edit", "editing", "reel", "shoot", "photo", "photograph", "image", "render", "blender", "3d", "4k", "fps", "thumbnail", "youtube", "script", "voiceover", "ai video", "image-to-video", "grok"],
   },
@@ -89,31 +89,13 @@ export const TEAM: Profile[] = [
     skills: ["layout", "sourcing", "source", "vendor", "supplier", "invoice", "invoicing", "billing", "architect", "drawing", "cad", "floor plan", "factory", "material", "sample", "inventory", "measurement"],
   },
   {
-    id: "siddhant",
-    names: ["siddhant", "sidhant"],
-    role: "Sales trainee handling Skybox enquiries",
-    departments: ["sales"],
-    level: "trainee",
-    brands: ["skybox"],
-    skills: ["enquiry", "enquiries", "inquiry", "lead", "leads", "call", "follow up", "follow-up", "client", "customer", "site visit", "sales", "whatsapp reply", "reply"],
-  },
-  {
     id: "gaurav",
     names: ["gaurav"],
     role: "International logistics head, F&H sales",
     departments: ["logistics", "sales"],
     level: "head",
     brands: ["fh", "skybox"],
-    skills: ["logistics", "shipping", "shipment", "import", "export", "international", "foreign", "overseas", "freight", "customs", "container", "costing", "woodman", "transport", "packaging", "sales", "client", "deal"],
-  },
-  {
-    id: "megha",
-    names: ["megha"],
-    role: "F&H sales",
-    departments: ["sales"],
-    level: "member",
-    brands: ["fh"],
-    skills: ["sales", "lead", "leads", "client", "customer", "call", "follow up", "follow-up", "site visit", "enquiry", "inquiry", "crm", "deal", "booking"],
+    skills: ["logistics", "shipping", "shipment", "import", "export", "international", "foreign", "overseas", "freight", "customs", "container", "costing", "woodman", "transport", "packaging", "sales", "client", "deal", "lead", "leads", "enquiry", "enquiries", "inquiry"],
   },
 ];
 
@@ -150,7 +132,7 @@ export function planSmartBalance(
     const text = ` ${task.title} ${task.note ?? ""} `.toLowerCase().replace(/\s+/g, " ");
     const senior = hits(text, SENIOR_WORDS).length > 0;
 
-    // "Install Blender (Madhav)" or "Debo: edit reel" names the owner outright.
+    // "Install Blender (Sarthak)" or "Hari: edit reel" names the owner outright.
     const title = task.title.toLowerCase();
     const tagged = [...title.matchAll(/\(([^)]{2,40})\)/g)].map((match) => match[1].trim());
     const prefix = /^([a-z][a-z ]{1,20}):/.exec(title)?.[1].trim();

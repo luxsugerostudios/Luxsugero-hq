@@ -83,13 +83,11 @@ Do this in the Firebase console (**Firestore → config → roles**) or by editi
 | Placeholder key | Set the value to |
 |---|---|
 | `PASTE_HARI_OM_GMAIL` | `hari-om` |
-| `PASTE_DEBO_GMAIL` | `debo` |
 | `PASTE_SHRISHTI_GMAIL` | `shrishti` |
 | `PASTE_MAYANK_GMAIL` | `mayank` |
-| `PASTE_SIDDHANT_GMAIL` | `siddhant` |
 | `PASTE_INTIKHAB_GMAIL` | `intikhab` |
-| `PASTE_MEGHA_GMAIL` | `megha` |
 | `PASTE_GAURAV_GMAIL` | `gaurav` |
+| `PASTE_SARTHAK_GMAIL` | `sarthak` |
 
 Admins (Hari Om and Shrishti) need their email in **both** `admins` and `members` (values `hari-om`, `shrishti`). Admins can assign, edit and delete tasks and log daily standups. An empty member value does not grant access. Publish `firestore.rules` before expecting the new permissions to apply.
 
@@ -121,7 +119,7 @@ Example after filling (do not commit this):
   "admins": ["luxsugerostudios@gmail.com", "hari@gmail.com"],
   "members": {
     "hari@gmail.com": "hari-om",
-    "debo@gmail.com": "debo"
+    "sarthak@gmail.com": "sarthak"
   }
 }
 ```
@@ -208,7 +206,7 @@ Public read, founder write.
 { "id": "hari-om", "name": "Hari Om", "role": "Project & sales head", "order": 1 }
 ```
 
-Ids: `hari-om`, `shrishti`, `debo`, `siddhant`, `intikhab`, `mayank`, `megha`, `everyone`, `unassigned`.
+Ids: `hari-om`, `shrishti`, `intikhab`, `mayank`, `sarthak`, `gaurav`, `everyone`, `unassigned`.
 
 ### `tasks/{id}`
 
@@ -260,12 +258,12 @@ Founder write only. Signed-in admins and members can read it. Shape:
   "admins": ["luxsugerostudios@gmail.com", ""],
   "members": {
     "PASTE_HARI_OM_GMAIL": "",
-    "PASTE_DEBO_GMAIL": ""
+    "PASTE_SARTHAK_GMAIL": ""
   }
 }
 ```
 
-`admins` is a list of verified Google emails. `members` maps a Google email to a person id (`hari-om`, `debo`, `shrishti`, `mayank`, `siddhant`, `intikhab`, `megha`). Empty values grant nothing.
+`admins` is a list of verified Google emails. `members` maps a Google email to a person id (`hari-om`, `shrishti`, `mayank`, `intikhab`, `gaurav`, `sarthak`). Empty values grant nothing.
 
 ### `inbox/{id}`
 
@@ -276,7 +274,7 @@ The main bucket. Public read. Registered people can create. Status is `new`, `pi
   "id": "request-id",
   "title": "Review the layout",
   "details": "Pending set",
-  "raisedBy": "debo",
+  "raisedBy": "hari-om",
   "assignees": ["hari-om", "HQ"],
   "dueDate": null,
   "brand": "skybox",
