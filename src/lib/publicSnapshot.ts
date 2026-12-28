@@ -128,7 +128,7 @@ export function buildPublicSnapshot(raw: {
       const parentAgent = parent ? input.agents.find((item) => item.id === parent) : undefined;
       const kind = agent.group === "HQ" ? "hq" : agent.group === "Brand PM" ? "brand" : "dept";
       const reportsTo = parentAgent ? safeText(parentAgent.name, 80) : parent && !parent.includes("@") ? parent : "";
-      return [{ name, kind: kind as "hq" | "brand" | "dept", state: agentState(agent, []), reportsTo }];
+      return [{ name, kind: kind as "hq" | "brand" | "dept", state: agentState({ ...agent, mode: "active" }, [], []), reportsTo }];
     });
 
   const brands = [...input.brands]

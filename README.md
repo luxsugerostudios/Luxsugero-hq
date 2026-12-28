@@ -42,7 +42,8 @@ What the rules do:
 - `people`, `tasks`, `agents`, `brands`, and `leads` are world-readable.
 - Writes on those collections require `request.auth.token.email == 'luxsugerostudios@gmail.com'` and `request.auth.token.email_verified == true`.
 - Public `leads` documents cannot contain name, email, phone, source, or price fields.
-- `directives` (founder instructions to agents) are readable and writable only by that account.
+- `directives` (founder messages from before the activity log) are readable and writable only by that account.
+- `actions` and `routines` are readable by admins and approvers. Finance, HR and founder messages are readable by the founder and Hari Om only.
 - `private/vault/leads/{code}` (real lead name, source, note, email, phone) is readable and writable only by that account. The whole `private` tree is founder-only.
 
 ## 2. Enable GitHub Pages
@@ -157,7 +158,8 @@ Behavior:
 - `"_delete": true` on a record deletes that document. Example: `{ "id": "task-old", "_delete": true }`.
 - The script refuses public leads that carry a name, source, email, phone, or price, and refuses emails or currency in public text.
 - It prints counts only. It does not print names or directive text.
-- Directive replies go in `directives` (`queued` → `picked_up` → `done`, plus optional `response`). That collection is founder-only.
+- What agents do goes in `actions`. See "Actions and routines" below. `directives` is kept only so old messages can be copied into the log.
+- A task pushed as `done` without proof is not closed. The script lists it as "needs attention" and saves the rest of the file.
 - Lead identity goes only under `private.leads`.
 
 Partial morning file:
@@ -304,7 +306,9 @@ Public read, founder write.
 }
 ```
 
-`group` is `HQ`, `Brand PM`, or `Department`.
+`group` is `HQ`, `Brand PM`, `Department`, or `Agent` (day-to-day work under a PM or department). Who reports to whom is `REPORTS_TO` in `src/lib/orbit.ts`, which draws the tree on the Agents page.
+
+`mode` is `active` or `parked`, set in HQ by the founder or Hari Om. A new agent goes in `seed/seed.json` and `REPORTS_TO`; the founder then sees an "Add agents" button on the Agents page.
 
 ### `brands/{id}`
 
@@ -351,6 +355,38 @@ Public read, founder write. Anonymous. Code shape: `SKY-PT-01` (prefix `SKY` / `
 `temperature`: `hot`, `warm`, `cold`.
 
 `brand`: `skybox`, `stays`, `fh`, `braj`.
+
+### Actions and routines
+
+The bot files what it wants to do, and what it did, with `scripts/push-data.mjs`:
+
+```json
+{
+  "routines": [{ "id": "task-sync", "name": "Team task sync", "agentId": "hq-main", "trigger": "Mon to Sat, 9:00 AM", "kinds": ["internal_msg", "write"], "instructions": "The full instructions of the routine" }],
+  "actions": [
+    { "id": "act-1", "actor": "dept-content", "kind": "write", "summary": "Publish the January calendar", "target": "Notion", "brand": "skybox", "status": "proposed" },
+    { "id": "act-2", "actor": "hq-main", "kind": "write", "summary": "Synced 6 tasks", "target": "HQ", "status": "done", "routineId": "task-sync" }
+  ]
+}
+```
+
+| Kind | Rule |
+|---|---|
+| `read`, `memory`, `internal_msg` | Runs freely, logged |
+| `write`, `script` | Runs under an approved routine, otherwise needs approval |
+| `external_draft`, `announcement`, `finance`, `hr`, `delete` | A person approves every one |
+
+- `status` is `proposed`, `done` or `failed`. To finish an approved action, send its `id` with `done` and a `result` or `proofUrl`.
+- Work reported as done without approval is kept and put in the queue, marked "Done without approval". So is anything done by a parked agent.
+- A routine's version is worked out from its agent, trigger, kinds and instructions. Change any of them and it needs approval again.
+- Approvals happen only in HQ. The script refuses approval fields, and never changes an agent's `mode` once it is in HQ.
+- The founder approves everything, Hari Om everything except finance. `config/roles.approvers` (set in HQ under Approvals, Who can approve) gives others an area.
+
+The script applies these rules, but the bot's service account skips `firestore.rules`. They hold only while the bot writes through the script.
+
+The rules live in `orchestrator/core/actions.mjs`, and `firestore.rules` mirrors who can approve.
+
+Tasks take an optional `via` (`hq` or `slack`), which shows where the task was given. To give an agent a task from Slack, the bot creates a task with the agent's id as `ownerId` and `"via": "slack"`.
 
 ### `directives/{id}`
 
@@ -404,7 +440,7 @@ Open <http://127.0.0.1:5173/Luxsugero-hq/>.
 
 ## Input JSON for `scripts/push-data.mjs`
 
-Top-level keys, all optional: `people`, `tasks`, `agents`, `brands`, `leads`, `directives`, `private`.
+Top-level keys, all optional: `people`, `tasks`, `agents`, `brands`, `leads`, `directives`, `actions`, `routines`, `private`.
 
 `private` may only contain `leads`.
 

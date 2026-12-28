@@ -26,6 +26,7 @@ const STATE_COLOR: Record<AgentState, string> = {
   queued: "#3de8ff",
   idle: "#6b6b88",
   sync: "#4a4a62",
+  parked: "#33333f",
 };
 
 export const LOAD_COLOR: Record<LoadLevel, string> = {
@@ -562,7 +563,7 @@ export class OrbitScene {
       let k = 1;
       if (!this.reduce && node.state === "working") k = 1 + Math.sin(t * 3 + node.phase) * 0.18;
       else if (!this.reduce && node.state === "waiting") k = 1 + Math.sin(t * 1.6 + node.phase) * 0.14;
-      else if (node.state === "sync" || node.state === "idle") k = 0.85;
+      else if (node.state === "sync" || node.state === "idle" || node.state === "parked") k = 0.85;
       node.glow.scale.setScalar(base * k);
     }
 

@@ -39,6 +39,7 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () =>
           {task.brand ?? "No brand"} · Given {formatDay(task.givenDate)}
           {task.dueDate ? ` · Due ${formatDay(task.dueDate)}` : " · No due date"}
           {` · ${task.lane ?? "todo"}`}
+          {task.via === "slack" ? " · Given in Slack" : ""}
         </p>
         {task.status === "done" ? (
           <p className="meta">

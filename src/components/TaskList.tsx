@@ -7,6 +7,7 @@ import { taskLane } from "../lib/tasks";
 import { BRAND_IDS, type BrandId, type Lane, type Task } from "../lib/types";
 import { AgeBadge } from "./ui/AgeBadge";
 import { useProof } from "./ui/ProofDialog";
+import { ViaBadge } from "./ui/ViaBadge";
 import { OwnerSelect, ownerLabel, useOwnerGroups } from "./ui/OwnerSelect";
 
 const STATUS_LABEL: Record<Lane, string> = { todo: "To do", doing: "Doing", waiting: "Waiting", done: "Done" };
@@ -30,6 +31,7 @@ export function makeTask(fields: Pick<Task, "title" | "ownerId" | "givenDate"> &
     proofId: null,
     proofCheck: null,
     checker: null,
+    via: "hq",
     createdAt: now,
     updatedAt: now,
     ...fields,
@@ -266,6 +268,7 @@ export function TaskList({
               />
               <button type="button" className="tl-title" title="Open notes and history" onClick={() => onOpen(task.id)}>
                 <span>{task.title}</span>
+                <ViaBadge via={task.via} />
                 <AgeBadge task={task} today={today} />
               </button>
               {hq.isAdmin ? (

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { canApprove, canApproveRoutine } from "../orchestrator/core/actions.mjs";
 import { AgentsPanel } from "./components/AgentsPanel";
+import { ApprovalsPanel } from "./components/ApprovalsPanel";
 import { Header, bannerCopy } from "./components/Header";
 import { InboxPanel } from "./components/InboxPanel";
 import { OverviewPanel } from "./components/OverviewPanel";
@@ -29,6 +31,7 @@ const NAV = [
   { id: "pipeline", label: "Pipeline" },
   { id: "insights", label: "Insights" },
   { id: "agents", label: "Agents" },
+  { id: "approvals", label: "Approvals" },
 ] as const;
 
 type NavId = (typeof NAV)[number]["id"];
@@ -91,6 +94,10 @@ function Shell() {
       ? visibleTasks(hq.data.tasks).filter((task) => task.ownerId === hq.personId && task.status === "open").length
       : null;
 
+  const toApprove = hq.data.actions.filter((item) => item.status === "proposed" && canApprove(hq.approver, item)).length
+    + (canApproveRoutine(hq.approver) ? hq.data.routines.filter((item) => item.approvedVersion !== item.version).length : 0);
+  const sections = NAV.filter((item) => item.id !== "approvals" || hq.isAdmin || hq.approver);
+
   function select(id: NavId) {
     setNav(id);
     history.replaceState(null, "", `#${id}`);
@@ -110,7 +117,7 @@ function Shell() {
       </header>
       <div className="frame">
         <nav className="sidenav" aria-label="Sections">
-          {NAV.map((item) => (
+          {sections.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -120,6 +127,7 @@ function Shell() {
             >
               {item.label}
               {item.id === "mine" && mineCount != null ? <span className="pill">{mineCount}</span> : null}
+              {item.id === "approvals" && toApprove > 0 ? <span className="pill">{toApprove}</span> : null}
             </button>
           ))}
         </nav>
@@ -140,6 +148,7 @@ function Shell() {
           {!loading && nav === "pipeline" ? <PipelinePanel /> : null}
           {!loading && nav === "insights" ? <InsightsPanel /> : null}
           {!loading && nav === "agents" ? <AgentsPanel /> : null}
+          {!loading && nav === "approvals" ? <ApprovalsPanel /> : null}
           {hq.isAdmin && nav !== "board" && nav !== "mine" ? (
             <button type="button" className="primary assign-fab" onClick={() => setAssignOpen(true)}>
               + Assign task

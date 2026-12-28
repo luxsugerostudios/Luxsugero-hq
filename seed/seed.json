@@ -138,7 +138,19 @@
     { "id": "dept-architect", "name": "Architect", "group": "Department", "focus": "Awaiting first sync", "waitingOnFounder": [], "updatedAt": "2026-11-10T04:30:00.000Z", "order": 15 },
     { "id": "dept-legal", "name": "Legal & Compliance", "group": "Department", "focus": "Awaiting first sync", "waitingOnFounder": [], "updatedAt": "2026-11-10T04:30:00.000Z", "order": 16 },
     { "id": "dept-hr", "name": "HR", "group": "Department", "focus": "Awaiting first sync", "waitingOnFounder": [], "updatedAt": "2026-11-10T04:30:00.000Z", "order": 17 },
-    { "id": "dept-advisor", "name": "Advisor", "group": "Department", "focus": "Awaiting first sync", "waitingOnFounder": [], "updatedAt": "2026-11-10T04:30:00.000Z", "order": 18 }
+    { "id": "dept-advisor", "name": "Advisor", "group": "Department", "focus": "Awaiting first sync", "waitingOnFounder": [], "updatedAt": "2026-11-10T04:30:00.000Z", "order": 18 },
+    { "id": "reel-scripts", "name": "Reel Scripts", "group": "Agent", "focus": "Drafts short reel scripts with hooks and shot lists", "waitingOnFounder": [], "mode": "active", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 19 },
+    { "id": "reel-prompts", "name": "Reel Prompts", "group": "Agent", "focus": "Writes video prompts for missing reel shots", "waitingOnFounder": [], "mode": "active", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 20 },
+    { "id": "reel-media", "name": "Reel Media", "group": "Agent", "focus": "Collects approved stock images and footage for reels", "waitingOnFounder": [], "mode": "active", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 21 },
+    { "id": "reel-video", "name": "Reel Video", "group": "Agent", "focus": "Generates approved video clips from stills and prompts", "waitingOnFounder": [], "mode": "active", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 22 },
+    { "id": "reel-audio", "name": "Reel Audio", "group": "Agent", "focus": "Removes background music and adds approved reel audio", "waitingOnFounder": [], "mode": "active", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 23 },
+    { "id": "reel-editor", "name": "Reel Editor", "group": "Agent", "focus": "Assembles the final vertical reel and cover", "waitingOnFounder": [], "mode": "active", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 24 },
+    { "id": "reel-qa", "name": "Reel QA", "group": "Agent", "focus": "Checks reels for specs, claims, logo, text and audio", "waitingOnFounder": [], "mode": "active", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 25 },
+    { "id": "agent-competition", "name": "Competition Analysis", "group": "Agent", "focus": "Scans competitors' online footprint and history", "waitingOnFounder": [], "mode": "active", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 26 },
+    { "id": "agent-freight", "name": "Freight Quotations", "group": "Agent", "focus": "Estimates freight charges and drafts quotations", "waitingOnFounder": [], "mode": "active", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 27 },
+    { "id": "agent-optimizer", "name": "Agent Optimizer", "group": "Agent", "focus": "Tracks agent performance and recommends improvements", "waitingOnFounder": [], "mode": "active", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 28 },
+    { "id": "dept-narada", "name": "Narada GS", "group": "Department", "focus": "Manages the Luxsugero AI Ops business line", "waitingOnFounder": [], "mode": "parked", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 29 },
+    { "id": "agent-neosapien", "name": "Neo Sapien Digest", "group": "Agent", "focus": "Summarises Neo Sapien day transcripts for HQ", "waitingOnFounder": [], "mode": "parked", "updatedAt": "2026-12-28T12:00:00.000Z", "order": 30 }
   ],
   "brands": [
     {

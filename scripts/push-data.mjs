@@ -12,11 +12,18 @@
  * Omitted collections are left untouched. Omitted fields on a record are
  * left untouched (merge). "_delete": true removes that document.
  * The script never prints lead names or directive text.
+ *
+ * Two rules are checked against what HQ already holds, just before writing:
+ * a task closes only with proof, and an action counts as approved only if a
+ * person approved it in HQ. Rows that break a rule are held back or queued and
+ * listed; everything else in the file is still written.
  */
 
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ACTION_KINDS, TIER, doneWithoutProof, recordReport } from "../orchestrator/core/actions.mjs";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -37,6 +44,8 @@ const TOP_KEYS = new Set([
   "roles",
   "inbox",
   "attachments",
+  "actions",
+  "routines",
 ]);
 const LEAD_SECRETS = new Set([
   "name",
@@ -258,6 +267,7 @@ const TASKS = {
   proofId: nullOr(idField(ID, "an attachment id")),
   proofCheck: nullOr(enumField(["pending", "ok", "flagged"])),
   checker: nullOr(idField(ID, "a person id")),
+  via: nullOr(enumField(["hq", "slack"])),
   createdAt: stampField,
   updatedAt: stampField,
 };
@@ -297,13 +307,7 @@ const ATTACHMENTS = {
   parentType: enumField(["task", "standup"]),
   parentId: idField(ID, "a task or standup id"),
   name: stringField({ max: 120 }),
-  url: (value, where, errors) => {
-    if (typeof value !== "string" || value.length > 800 || !/^https:\/\/\S+$/.test(value)) {
-      errors.push(`${where} must be an https link`);
-      return undefined;
-    }
-    return value;
-  },
+  url: httpsLink,
   addedBy: idField(ID, "a person or agent id"),
   addedAt: stampField,
 };
@@ -311,12 +315,66 @@ const ATTACHMENTS = {
 const AGENTS = {
   id: idField(ID, "a slug id"),
   name: stringField({ max: 80 }),
-  group: enumField(["HQ", "Brand PM", "Department"]),
+  group: enumField(["HQ", "Brand PM", "Department", "Agent"]),
   focus: stringField({ max: 180 }),
   waitingOnFounder: stringList(12, 180),
+  mode: enumField(["active", "parked"]),
   updatedAt: stampField,
   order: orderField,
 };
+
+function httpsLink(value, where, errors) {
+  if (typeof value !== "string" || value.length > 800 || !/^https:\/\/\S+$/.test(value)) {
+    errors.push(`${where} must be an https link`);
+    return undefined;
+  }
+  return value;
+}
+
+/** What an agent did or wants to do. Approval fields are not accepted: only a person sets those, in HQ. */
+const ACTIONS = {
+  id: idField(ID, "a slug id"),
+  actor: idField(ID, "an agent id"),
+  kind: enumField(ACTION_KINDS.filter((kind) => kind !== "question" && kind !== "instruction")),
+  summary: stringField({ max: 280 }),
+  detail: stringField({ max: 4000, empty: true }),
+  target: stringField({ max: 120, empty: true }),
+  brand: nullOr(enumField(["stays", "skybox", "fh", "braj"])),
+  routineId: nullOr(idField(ID, "a routine id")),
+  status: enumField(["proposed", "done", "failed"]),
+  result: nullOr(stringField({ max: 2000, empty: true })),
+  proofUrl: nullOr(httpsLink),
+  createdAt: stampField,
+};
+
+const ROUTINES = {
+  id: idField(ID, "a slug id"),
+  name: stringField({ max: 120 }),
+  agentId: idField(ID, "an agent id"),
+  trigger: stringField({ max: 160 }),
+  kinds: (value, where, errors) => {
+    const allowed = ACTION_KINDS.filter((kind) => TIER[kind] === "free" || TIER[kind] === "routine");
+    if (!Array.isArray(value) || value.length === 0 || value.some((kind) => !allowed.includes(kind))) {
+      errors.push(`${where} must list some of ${allowed.join(", ")}`);
+      return undefined;
+    }
+    return [...new Set(value)].sort();
+  },
+  instructions: stringField({ max: 8000 }),
+};
+
+/** The version is worked out here, so a changed routine always needs a new approval. */
+function finishRoutine(data, where, errors) {
+  for (const key of ["name", "agentId", "trigger", "kinds", "instructions"]) {
+    if (data[key] === undefined) errors.push(`${where}.${key} is needed every time a routine is sent`);
+  }
+  const { agentId, trigger, kinds, instructions } = data;
+  data.version = createHash("sha256").update(JSON.stringify([agentId, trigger, kinds, instructions])).digest("hex").slice(0, 16);
+}
+
+function finishAction(data, where, errors) {
+  if (data.status === undefined) errors.push(`${where}.status must be proposed, done or failed`);
+}
 
 const BRANDS = {
   id: enumField(["stays", "skybox", "fh", "braj"]),
@@ -530,6 +588,8 @@ export function buildPlan(payload) {
     parseRecords("inbox", payload.inbox, INBOX, "id", (id) => `inbox/${id}`),
     parseRecords("attachments", payload.attachments, ATTACHMENTS, "id", (id) => `attachments/${id}`),
     parseRecords("agents", payload.agents, AGENTS, "id", (id) => `agents/${id}`),
+    parseRecords("routines", payload.routines, ROUTINES, "id", (id) => `routines/${id}`, finishRoutine),
+    parseRecords("actions", payload.actions, ACTIONS, "id", (id) => `actions/${id}`, finishAction),
     parseRecords("brands", payload.brands, BRANDS, "id", (id) => `brands/${id}`),
     parseRecords("leads", payload.leads, LEADS, "code", (id) => `leads/${id}`, finishLead),
     parseRecords(
@@ -563,6 +623,7 @@ export function buildPlan(payload) {
   for (const chunk of chunks) {
     errors.push(...chunk.errors);
     for (const op of chunk.ops) {
+      if (op.kind === "delete" && op.path.startsWith("actions/")) errors.push(`${op.path} is part of the log and cannot be deleted`);
       if (seen.has(op.path)) errors.push(`Duplicate path ${op.path}`);
       seen.add(op.path);
       ops.push(op);
@@ -587,22 +648,97 @@ export function summarize(ops) {
   return counts;
 }
 
+/**
+ * Check a plan against what HQ already holds. `stored` maps a path to its data.
+ * Returns the ops to write and a line for each row that was held back.
+ */
+export function applyRules(ops, stored) {
+  const held = [];
+  const heldTasks = new Set();
+  const linked = new Set(ops.filter((op) => op.kind === "set" && op.path.startsWith("attachments/")).map((op) => op.path));
+  const proofExists = (id) => linked.has(`attachments/${id}`) || stored.has(`attachments/${id}`);
+  for (const op of ops) {
+    if (op.kind !== "set" || !/^tasks\/[^/]+$/.test(op.path)) continue;
+    const reason = doneWithoutProof(op.data, stored.get(op.path) ?? null, proofExists);
+    if (!reason) continue;
+    heldTasks.add(op.path);
+    held.push(`${op.path} was not closed: ${reason}`);
+  }
+  const kept = ops
+    .filter((op) => !heldTasks.has(op.path) && ![...heldTasks].some((path) => op.path.startsWith(`${path}/`)))
+    .map((op) => {
+      // Parking is a person's decision. The bot may set it only on an agent HQ does not have yet.
+      if (op.kind !== "set" || !op.path.startsWith("agents/") || !("mode" in op.data) || !stored.has(op.path)) return op;
+      const { mode, ...data } = op.data;
+      if (mode !== (stored.get(op.path).mode ?? "active")) held.push(`${op.path} mode was not changed: a person does that in HQ`);
+      return { ...op, data };
+    });
+  return { ops: kept, held };
+}
+
+/** Everything applyRules needs to look up first. */
+export function pathsToCheck(ops) {
+  const paths = new Set();
+  for (const op of ops) {
+    if (op.kind !== "set") continue;
+    if (/^tasks\/[^/]+$/.test(op.path) && op.data.status === "done") paths.add(op.path);
+    if (op.path.startsWith("agents/") && "mode" in op.data) paths.add(op.path);
+  }
+  return [...paths];
+}
+
 async function commit(ops) {
   const { initializeApp, applicationDefault } = await import("firebase-admin/app");
   const { getFirestore } = await import("firebase-admin/firestore");
   const projectId = process.env.FIREBASE_PROJECT_ID || "luxsugero-hq";
   initializeApp({ credential: applicationDefault(), projectId });
-  const db = getFirestore();
+  return commitTo(getFirestore(), ops);
+}
+
+export async function commitTo(db, ops) {
+  const stored = new Map();
+  const load = async (paths) => {
+    for (let index = 0; index < paths.length; index += 200) {
+      const snaps = await db.getAll(...paths.slice(index, index + 200).map((path) => db.doc(path)));
+      for (const snap of snaps) if (snap.exists) stored.set(snap.ref.path, snap.data());
+    }
+  };
+  await load(pathsToCheck(ops));
+  const proofIds = ops
+    .filter((op) => op.kind === "set" && /^tasks\/[^/]+$/.test(op.path) && op.data.status === "done")
+    .map((op) => op.data.proofId ?? stored.get(op.path)?.proofId)
+    .filter(Boolean);
+  await load([...new Set(proofIds)].map((id) => `attachments/${id}`));
+
+  const { ops: allowed, held } = applyRules(ops, stored);
+  const plain = allowed.filter((op) => !op.path.startsWith("actions/"));
   const chunkSize = 400;
-  for (let index = 0; index < ops.length; index += chunkSize) {
+  for (let index = 0; index < plain.length; index += chunkSize) {
     const batch = db.batch();
-    for (const op of ops.slice(index, index + chunkSize)) {
+    for (const op of plain.slice(index, index + chunkSize)) {
       const ref = db.doc(op.path);
       if (op.kind === "delete") batch.delete(ref);
+      else if (op.path.startsWith("routines/")) batch.set(ref, { ...op.data, updatedAt: new Date().toISOString() }, { merge: true });
       else batch.set(ref, op.data, { merge: true });
     }
     await batch.commit();
   }
+
+  // One at a time and in a transaction, so an approval given at the same moment is never overwritten.
+  for (const op of allowed.filter((item) => item.path.startsWith("actions/"))) {
+    const warning = await db.runTransaction(async (tx) => {
+      const ref = db.doc(op.path);
+      const current = (await tx.get(ref)).data() ?? null;
+      const actor = current?.actor ?? op.data.actor;
+      const agent = actor ? (await tx.get(db.doc(`agents/${actor}`))).data() : null;
+      const routine = op.data.routineId ? ((await tx.get(db.doc(`routines/${op.data.routineId}`))).data() ?? null) : null;
+      const result = recordReport(op.data, current, { parked: agent?.mode === "parked", routine, now: new Date().toISOString() });
+      if (result.write) tx.set(ref, result.write, { merge: true });
+      return result.warning;
+    });
+    if (warning) held.push(warning);
+  }
+  return held;
 }
 
 function isDirectRun() {
@@ -644,8 +780,9 @@ async function main() {
     console.error("Set GOOGLE_APPLICATION_CREDENTIALS to a service account JSON key.");
     process.exit(1);
   }
-  await commit(ops);
+  const held = await commit(ops);
   console.log("committed");
+  for (const line of held) console.warn(`needs attention: ${line}`);
 }
 
 if (isDirectRun()) {

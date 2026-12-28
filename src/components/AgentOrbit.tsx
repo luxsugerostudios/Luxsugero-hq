@@ -32,6 +32,7 @@ const STATE_SWATCH: Record<string, string> = {
   queued: "var(--cyan)",
   idle: "#6b6b88",
   sync: "#4a4a62",
+  parked: "#33333f",
 };
 
 export function AgentOrbit({ hero = false }: { hero?: boolean }) {
@@ -75,11 +76,11 @@ export function AgentOrbit({ hero = false }: { hero?: boolean }) {
             name: agent.name,
             kind: agent.group === "HQ" ? "hq" : agent.group === "Brand PM" ? "brand" : "dept",
             color: agent.group === "HQ" ? "#c6ff3d" : brand ? BRAND_COLOR[brand] : "#5b5bff",
-            state: agentState(agent, data.directives),
+            state: agentState(agent, data.actions, data.tasks),
             parentId: parent && data.agents.some((item) => item.id === parent) ? parent : null,
           };
         }),
-    [data.agents, data.directives],
+    [data.agents, data.actions, data.tasks],
   );
 
   const crewKey = load.map((row) => `${row.personId}:${row.count}`).join("|");
@@ -371,11 +372,11 @@ function NodeCard({
   }
   const agent = data.agents.find((item) => item.id === id);
   if (!agent) return null;
-  const state = agentState(agent, data.directives);
+  const state = agentState(agent, data.actions, data.tasks);
   const brand = brandOfAgent(agent.id);
   const brandRow = brand ? data.brands.find((item) => item.id === brand) : null;
   const parent = REPORTS_TO[agent.id];
-  const directives = data.directives.filter((item) => item.agentId === agent.id);
+  const openCount = data.tasks.filter((task) => task.ownerId === agent.id && task.status === "open").length;
   return (
     <>
       <p className="meta">AI agent · {agent.group}</p>
@@ -392,10 +393,10 @@ function NodeCard({
         {brandRow?.headlines.map((item) => (
           <FragmentRow key={item.label} label={item.label} value={item.value} />
         ))}
-        <dt>Directives</dt><dd>{directives.length}</dd>
+        <dt>Open tasks</dt><dd>{openCount}</dd>
         <dt>Updated</dt><dd>{agent.updatedAt ? formatStamp(agent.updatedAt) : "—"}</dd>
       </dl>
-      <p className="meta">Directives and full details are in the agent list below the orbit.</p>
+      <p className="meta">Open the agent in the tree below the orbit to give it work.</p>
     </>
   );
 }

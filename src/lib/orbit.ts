@@ -1,4 +1,5 @@
-import type { Agent, BrandId, Directive, Task } from "./types.ts";
+import type { Action } from "../../orchestrator/core/actions.mjs";
+import type { Agent, BrandId, Task } from "./types.ts";
 
 /** Owners that are buckets, not people. They never receive auto-balanced work. */
 export const BUCKET_IDS = new Set(["unassigned", "everyone"]);
@@ -26,22 +27,25 @@ export const LOAD_LABEL: Record<LoadLevel, string> = {
   overloaded: "Overloaded",
 };
 
-export type AgentState = "working" | "waiting" | "queued" | "idle" | "sync";
+export type AgentState = "working" | "waiting" | "queued" | "idle" | "sync" | "parked";
 
 export const AGENT_STATE_LABEL: Record<AgentState, string> = {
   working: "Working",
-  waiting: "Waiting on you",
-  queued: "Directive queued",
+  waiting: "Waiting for approval",
+  queued: "Has work",
   idle: "Idle",
   sync: "Awaiting first sync",
+  parked: "Parked",
 };
 
 /** Derive an agent's state only from what HQ actually stores. */
-export function agentState(agent: Agent, directives: Directive[]): AgentState {
-  if (agent.waitingOnFounder.length > 0) return "waiting";
-  const mine = directives.filter((item) => item.agentId === agent.id || item.agentId === "all");
-  if (mine.some((item) => item.status === "picked_up")) return "working";
-  if (mine.some((item) => item.status === "queued")) return "queued";
+export function agentState(agent: Agent, actions: Action[], tasks: Task[]): AgentState {
+  if (agent.mode === "parked") return "parked";
+  const mine = actions.filter((item) => item.actor === agent.id || (item.kind === "instruction" && (item.target === agent.id || item.target === "all")));
+  if (agent.waitingOnFounder.length > 0 || mine.some((item) => item.status === "proposed")) return "waiting";
+  const open = tasks.filter((task) => task.ownerId === agent.id && task.status === "open");
+  if (open.some((task) => task.lane === "doing")) return "working";
+  if (open.length > 0 || mine.some((item) => item.status === "approved" || item.status === "answered")) return "queued";
   if (agent.focus.trim().toLowerCase() === "awaiting first sync") return "sync";
   return "idle";
 }
@@ -82,12 +86,12 @@ export function firstName(name: string): string {
   return word.slice(0, 40);
 }
 
-/** Who each agent reports to. Brand PMs and department heads report to HQ. */
+/** Who each agent reports to: HQ, then brand PMs and departments, then day-to-day agents. */
 export const REPORTS_TO: Record<string, string> = {
   "hq-main": "Founder",
   "pm-skybox": "hq-main",
   "pm-stays": "hq-main",
-  "pm-fh": "Founder (on ask)",
+  "pm-fh": "hq-main",
   "pm-braj": "hq-main",
   "dept-sales-head": "hq-main",
   "dept-inbound": "dept-sales-head",
@@ -102,7 +106,49 @@ export const REPORTS_TO: Record<string, string> = {
   "dept-legal": "hq-main",
   "dept-hr": "hq-main",
   "dept-advisor": "Founder",
+  "dept-narada": "hq-main",
+  "reel-scripts": "dept-content",
+  "reel-prompts": "dept-content",
+  "reel-media": "dept-content",
+  "reel-video": "dept-content",
+  "reel-audio": "dept-content",
+  "reel-editor": "dept-content",
+  "reel-qa": "dept-content",
+  "agent-competition": "dept-marketing",
+  "agent-freight": "dept-sales-head",
+  "agent-optimizer": "hq-main",
+  "agent-neosapien": "hq-main",
 };
+
+export type AgentLevel = "hq" | "pm" | "department" | "agent";
+
+/** Agents HQ stores as a Department that do day-to-day work for another one. */
+const DAY_TO_DAY = new Set(["dept-inbound", "dept-outbound", "dept-copy", "dept-ota", "dept-collab", "dept-architect"]);
+
+export function agentLevel(agent: Pick<Agent, "id" | "group">): AgentLevel {
+  if (agent.group === "HQ") return "hq";
+  if (agent.group === "Brand PM") return "pm";
+  return agent.group === "Agent" || DAY_TO_DAY.has(agent.id) ? "agent" : "department";
+}
+
+export type AgentBranch = { head: Agent; team: Agent[] };
+export type AgentTree = { hq: AgentBranch[]; pms: AgentBranch[]; departments: AgentBranch[] };
+
+/** HQ, then brand PMs, then departments, each with its day-to-day agents. Nobody is ever left out. */
+export function agentTree(agents: Agent[]): AgentTree {
+  const sorted = [...agents].sort((a, b) => a.order - b.order);
+  const heads = sorted.filter((agent) => agentLevel(agent) !== "agent");
+  const branches = new Map(heads.map((head) => [head.id, { head, team: [] as Agent[] }]));
+  const loose: AgentBranch[] = [];
+  for (const agent of sorted) {
+    if (agentLevel(agent) !== "agent") continue;
+    const parent = branches.get(REPORTS_TO[agent.id] ?? "hq-main");
+    if (parent) parent.team.push(agent);
+    else loose.push({ head: agent, team: [] });
+  }
+  const at = (level: AgentLevel) => [...branches.values()].filter((branch) => agentLevel(branch.head) === level);
+  return { hq: at("hq"), pms: at("pm"), departments: [...at("department"), ...loose] };
+}
 
 export function brandOfAgent(agentId: string): BrandId | null {
   const match = /^pm-(skybox|stays|fh|braj)$/.exec(agentId);

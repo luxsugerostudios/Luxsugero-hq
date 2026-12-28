@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { buildPlan } from "./push-data.mjs";
+import { buildPlan, commitTo } from "./push-data.mjs";
 
 const root = join(import.meta.dirname, "..");
 
@@ -16,7 +16,7 @@ test("public seed plans the roster and anonymous skybox leads", () => {
   const count = (prefix) => ops.filter((op) => op.path.startsWith(prefix)).length;
   assert.equal(count("people/"), 7);
   assert.equal(count("tasks/"), 10);
-  assert.equal(count("agents/"), 18);
+  assert.equal(count("agents/"), 30);
   assert.equal(count("brands/"), 4);
   assert.equal(count("leads/"), 6);
   const owners = {};
@@ -211,4 +211,75 @@ test("the bot can file proof with a finished task", () => {
   assert.deepEqual(ops.map((op) => op.path).sort(), ["attachments/proof-1", "tasks/task-1"]);
   assert.equal(buildPlan({ attachments: [{ ...link, url: "http://example.com" }] }).errors.length, 1);
   assert.equal(buildPlan({ tasks: [{ ...done, proofId: "https://example.com/post/1" }] }).errors.length, 1);
+});
+
+/** Just enough of Firestore to run a real commit in memory. */
+function fakeDb(seed = {}) {
+  const docs = new Map(Object.entries(seed));
+  const snap = (ref) => ({ exists: docs.has(ref.path), ref, data: () => docs.get(ref.path) });
+  const set = (ref, data) => docs.set(ref.path, { ...docs.get(ref.path), ...data });
+  return {
+    docs,
+    doc: (path) => ({ path }),
+    getAll: async (...refs) => refs.map(snap),
+    batch: () => {
+      const writes = [];
+      return { set: (ref, data) => writes.push(() => set(ref, data)), delete: (ref) => writes.push(() => docs.delete(ref.path)), commit: async () => writes.forEach((write) => write()) };
+    },
+    runTransaction: async (run) => run({ get: async (ref) => snap(ref), set }),
+  };
+}
+
+async function push(db, payload) {
+  const { errors, ops } = buildPlan(payload);
+  assert.deepEqual(errors, []);
+  return commitTo(db, ops);
+}
+
+test("a task pushed as done without proof stays open, and the rest of the file is saved", async () => {
+  const db = fakeDb({ "tasks/a": { status: "open" }, "tasks/b": { status: "done" } });
+  const event = { id: "h1", personId: "gaurav", action: "status", summary: "Marked done", at: "2026-12-28T09:00:00.000Z" };
+  const held = await push(db, {
+    tasks: [{ id: "a", status: "done", history: [event] }, { id: "b", status: "done", note: "Old one" }, { id: "c", title: "New work" }],
+  });
+  assert.equal(held.length, 1);
+  assert.match(held[0], /tasks\/a was not closed: it has no proof/);
+  assert.equal(db.docs.get("tasks/a").status, "open");
+  assert.equal(db.docs.has("tasks/a/history/h1"), false);
+  assert.equal(db.docs.get("tasks/b").note, "Old one");
+  assert.equal(db.docs.get("tasks/c").title, "New work");
+});
+
+test("a task closes when its proof is in the same file or already in HQ", async () => {
+  const link = { id: "p1", parentType: "task", parentId: "a", name: "Proof", url: "https://example.com/1", addedBy: "dept-content", addedAt: "2026-12-28T09:00:00.000Z" };
+  const db = fakeDb({ "tasks/a": { status: "open" }, "tasks/b": { status: "open", proofId: "p0" }, "attachments/p0": {} });
+  assert.deepEqual(await push(db, { attachments: [link], tasks: [{ id: "a", status: "done", proofId: "p1" }, { id: "b", status: "done" }] }), []);
+  assert.equal(db.docs.get("tasks/a").status, "done");
+  assert.equal(db.docs.get("tasks/b").status, "done");
+});
+
+test("the bot cannot approve itself, unpark an agent or erase the log", async () => {
+  const action = { id: "x", actor: "pm-fh", kind: "write", summary: "Update Notion", status: "proposed" };
+  for (const extra of [{ status: "approved" }, { approver: "founder" }, { alreadyDone: false }, { kind: "instruction" }]) {
+    assert.ok(buildPlan({ actions: [{ ...action, ...extra }] }).errors.length > 0);
+  }
+  assert.ok(buildPlan({ actions: [{ id: "x", _delete: true }] }).errors.length > 0);
+  assert.ok(buildPlan({ routines: [{ id: "r", name: "Sync", agentId: "hq-main", trigger: "9 AM", kinds: ["write"], instructions: "Sync", active: true }] }).errors.length > 0);
+  const db = fakeDb({ "agents/pm-fh": { mode: "parked" } });
+  assert.equal((await push(db, { agents: [{ id: "pm-fh", mode: "active", focus: "Plots" }] })).length, 1);
+  assert.deepEqual(db.docs.get("agents/pm-fh"), { mode: "parked", focus: "Plots", id: "pm-fh" });
+});
+
+test("changing a routine sends it back for approval, and its work is flagged until then", async () => {
+  const routine = { id: "r", name: "Sync", agentId: "hq-main", trigger: "9 AM", kinds: ["write"], instructions: "Sync tasks" };
+  const run = (id) => ({ actions: [{ id, actor: "hq-main", kind: "write", summary: "Synced", status: "done", routineId: "r" }] });
+  const db = fakeDb();
+  await push(db, { routines: [routine] });
+  db.docs.set("routines/r", { ...db.docs.get("routines/r"), approvedVersion: db.docs.get("routines/r").version, approvedBy: "founder", active: true });
+  assert.deepEqual(await push(db, run("one")), []);
+  assert.equal(db.docs.get("actions/one").status, "done");
+  assert.equal(db.docs.get("actions/one").approver, "founder");
+  assert.equal((await push(db, { routines: [{ ...routine, instructions: "Sync tasks and email clients" }], ...run("two") })).length, 1);
+  assert.equal(db.docs.get("actions/two").status, "proposed");
+  assert.equal(db.docs.get("actions/two").alreadyDone, true);
 });

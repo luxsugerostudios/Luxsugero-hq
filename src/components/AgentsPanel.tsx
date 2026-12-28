@@ -1,337 +1,132 @@
 import { useState } from "react";
-import { formatStamp } from "../lib/dates";
 import { useHqContext } from "../lib/hq";
-import { DIRECTIVE_STATUS_LABEL } from "../lib/labels";
-import { AGENT_STATE_LABEL, agentState } from "../lib/orbit";
+import { loadSeed } from "../lib/map";
+import { directiveToAction, instruction } from "../lib/messages";
+import { AGENT_STATE_LABEL, agentState, agentTree, type AgentBranch } from "../lib/orbit";
+import type { Agent } from "../lib/types";
+import { AgentDrawer } from "./AgentDrawer";
 import { AgentOrbit } from "./AgentOrbit";
-import { AGENT_GROUPS, DIRECTIVE_STATUSES, type Agent, type Directive, type DirectiveStatus } from "../lib/types";
 
 export function AgentsPanel() {
-  const { data, canEdit, saveDirective } = useHqContext();
-  const agents = [...data.agents].sort((a, b) => a.order - b.order);
+  const { data, canEdit, saveMessage } = useHqContext();
+  const [openId, setOpenId] = useState<string | null>(null);
+  const tree = agentTree(data.agents);
+  const branches = (rows: AgentBranch[]) => rows.map((branch) => <Branch key={branch.head.id} branch={branch} onOpen={setOpenId} />);
+  const parked = data.agents.filter((agent) => agent.mode === "parked").length;
 
   return (
     <section aria-labelledby="agents-heading">
       <div className="section-head big-head">
-        <h2 id="agents-heading">Agent orbit</h2>
+        <h2 id="agents-heading">Agents</h2>
         <p className="meta">
-          HQ at the core. Brand PMs on the inner ring, the crew on the tilted ring, departments on the outer ring. Pink shards are open tasks with no owner.
+          {data.agents.length} agents{parked ? `, ${parked} parked` : ""}. Select one to see its tasks or give it work.
         </p>
       </div>
-      <AgentOrbit />
-      <h3 className="list-head">All agents</h3>
-      {canEdit ? <DirectiveComposer agents={agents} onSave={saveDirective} /> : null}
-      {AGENT_GROUPS.map((group) => {
-        const rows = agents.filter((agent) => agent.group === group);
-        if (rows.length === 0) return null;
-        return (
-          <div key={group} className="group">
-            <h3 className="kicker">{group}</h3>
-            <div className="board">
-              {rows.map((agent) => (
-                <AgentCard
-                  key={agent.id}
-                  agent={agent}
-                  canEdit={canEdit}
-                  directives={data.directives.filter((item) => item.agentId === agent.id)}
-                  onSave={saveDirective}
-                />
-              ))}
-            </div>
-          </div>
-        );
-      })}
+      <MissingAgents />
+      <OldMessages />
+      <div className="tree">
+        <div className="tree-tier is-hq">{branches(tree.hq)}</div>
+        <h3 className="kicker">Brand PMs</h3>
+        <div className="tree-tier">{branches(tree.pms)}</div>
+        <h3 className="kicker">Departments</h3>
+        <div className="tree-tier">{branches(tree.departments)}</div>
+      </div>
       {canEdit ? (
-        <BroadcastHistory
-          directives={data.directives.filter((item) => item.agentId === "all")}
-          onSave={saveDirective}
-        />
-      ) : null}
-    </section>
-  );
-}
-
-function AgentCard({
-  agent,
-  directives,
-  canEdit,
-  onSave,
-}: {
-  agent: Agent;
-  directives: Directive[];
-  canEdit: boolean;
-  onSave: (directive: Directive) => Promise<void>;
-}) {
-  const answerFor = (item: string) => directives.find((d) => d.text.startsWith(`Re: ${item}\n`));
-  const pending = agent.waitingOnFounder.filter((item) => !answerFor(item));
-  const state = agentState({ ...agent, waitingOnFounder: pending }, directives);
-  return (
-    <article className={`agent state-${state}`}>
-      <header>
-        <h4>{agent.name}</h4>
-        <span className="pill">{AGENT_STATE_LABEL[state]}</span>
-      </header>
-      <p className="focus">{agent.focus}</p>
-      {agent.waitingOnFounder.length > 0 ? (
-        <>
-          <h4>Waiting on founder {pending.length ? <span className="wf-count">{pending.length} to answer</span> : <span className="wf-count done">all answered</span>}</h4>
-          <ul className="wf-list">
-            {agent.waitingOnFounder.map((item) => (
-              <WaitingItem key={item} agentId={agent.id} item={item} answer={answerFor(item)} canEdit={canEdit} onSave={onSave} />
-            ))}
-          </ul>
-        </>
-      ) : null}
-      <p className="meta">Updated {agent.updatedAt ? formatStamp(agent.updatedAt) : "—"}</p>
-      {canEdit ? (
-        <details>
-          <summary>Directives ({directives.length})</summary>
-          <DirectiveList directives={directives} onSave={onSave} />
+        <details className="tree-all">
+          <summary>Message every agent</summary>
+          <MessageForm label="Message to every agent" onSend={(text) => saveMessage(instruction({ agentId: "all", text, now: new Date().toISOString() }))} />
         </details>
       ) : null}
-    </article>
-  );
-}
-
-/**
- * One thing an agent is waiting on. Approve in one click, or reply with a note
- * (edits, conditions, a no). The answer goes to the agent as a directive.
- */
-function WaitingItem({
-  agentId,
-  item,
-  answer,
-  canEdit,
-  onSave,
-}: {
-  agentId: string;
-  item: string;
-  answer: Directive | undefined;
-  canEdit: boolean;
-  onSave: (directive: Directive) => Promise<void>;
-}) {
-  const [mode, setMode] = useState<"idle" | "reply">("idle");
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const send = (kind: "Approved" | "Reply", body = "") => {
-    const now = new Date().toISOString();
-    setBusy(true);
-    void onSave({
-      id: answer?.id ?? crypto.randomUUID(),
-      agentId,
-      text: `Re: ${item}\n${kind === "Approved" ? "Decision: Approved" : `Note: ${body}`}`,
-      status: "queued",
-      response: null,
-      createdAt: answer?.createdAt ?? now,
-      updatedAt: now,
-    })
-      .then(() => {
-        setMode("idle");
-        setNote("");
-      })
-      .catch(() => undefined)
-      .finally(() => setBusy(false));
-  };
-  const decided = answer?.text.split("\n").slice(1).join(" ").replace(/^Decision: /, "");
-  return (
-    <li className={answer ? "wf is-answered" : "wf"}>
-      <span className="wf-text">{item}</span>
-      {answer && mode === "idle" ? (
-        <span className="wf-answer">
-          <b>{decided?.startsWith("Approved") ? "✓ Approved" : "✎ Replied"}</b>
-          {decided && !decided.startsWith("Approved") ? <em>{decided.replace(/^Note: /, "")}</em> : null}
-          {answer.status !== "queued" ? <i>{DIRECTIVE_STATUS_LABEL[answer.status]}</i> : null}
-          {canEdit ? <button type="button" className="wf-link" onClick={() => { setNote(decided?.startsWith("Note: ") ? decided.slice(6) : ""); setMode("reply"); }}>Change</button> : null}
-        </span>
-      ) : null}
-      {canEdit && !answer && mode === "idle" ? (
-        <span className="wf-actions">
-          <button type="button" className="primary" disabled={busy} onClick={() => send("Approved")}>Approve</button>
-          <button type="button" className="ghost" disabled={busy} onClick={() => setMode("reply")}>Reply</button>
-        </span>
-      ) : null}
-      {canEdit && mode === "reply" ? (
-        <form
-          className="wf-reply"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (note.trim()) send("Reply", note.trim());
-          }}
-        >
-          <textarea
-            autoFocus
-            rows={2}
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                event.preventDefault();
-                if (note.trim()) send("Reply", note.trim());
-              }
-              if (event.key === "Escape") setMode("idle");
-            }}
-            placeholder="Your answer, edits or conditions"
-            aria-label={`Reply about: ${item}`}
-          />
-          <span className="wf-actions">
-            <button type="submit" className="primary" disabled={busy || !note.trim()}>{busy ? "Sending…" : "Send"}</button>
-            {answer ? <button type="button" className="ghost" disabled={busy} onClick={() => send("Approved")}>Approve instead</button> : null}
-            <button type="button" className="ghost" onClick={() => setMode("idle")}>Cancel</button>
-          </span>
-        </form>
-      ) : null}
-    </li>
-  );
-}
-
-function DirectiveComposer({
-  agents,
-  onSave,
-}: {
-  agents: Agent[];
-  onSave: (directive: Directive) => Promise<void>;
-}) {
-  const [agentId, setAgentId] = useState("all");
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  return (
-    <form
-      className="form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const now = new Date().toISOString();
-        const directive: Directive = {
-          id: crypto.randomUUID(),
-          agentId,
-          text: text.trim(),
-          status: "queued",
-          response: null,
-          createdAt: now,
-          updatedAt: now,
-        };
-        setBusy(true);
-        void onSave(directive)
-          .then(() => setText(""))
-          .catch(() => undefined)
-          .finally(() => setBusy(false));
-      }}
-    >
-      <label>
-        To
-        <select value={agentId} onChange={(event) => setAgentId(event.target.value)}>
-          <option value="all">All</option>
-          {agents.map((agent) => (
-            <option key={agent.id} value={agent.id}>
-              {agent.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="wide">
-        Directive
-        <textarea
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          maxLength={2000}
-          required
-          rows={3}
-        />
-      </label>
-      <button type="submit" className="primary" disabled={busy}>
-        Queue directive
-      </button>
-    </form>
-  );
-}
-
-function BroadcastHistory({
-  directives,
-  onSave,
-}: {
-  directives: Directive[];
-  onSave: (directive: Directive) => Promise<void>;
-}) {
-  return (
-    <section className="group">
-      <h3 className="kicker">All agents</h3>
-      <DirectiveList directives={directives} onSave={onSave} />
+      <h3 className="list-head">Orbit</h3>
+      <AgentOrbit />
+      {openId ? <AgentDrawer key={openId} agentId={openId} onOpen={setOpenId} onClose={() => setOpenId(null)} /> : null}
     </section>
   );
 }
 
-function DirectiveList({
-  directives,
-  onSave,
-}: {
-  directives: Directive[];
-  onSave: (directive: Directive) => Promise<void>;
-}) {
-  const ordered = [...directives].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  if (ordered.length === 0) return <p className="empty">None yet</p>;
+function Branch({ branch, onOpen }: { branch: AgentBranch; onOpen: (id: string) => void }) {
+  const reels = branch.team.filter((agent) => agent.id.startsWith("reel-"));
+  const rest = branch.team.filter((agent) => !agent.id.startsWith("reel-"));
+  const list = (agents: Agent[]) => (
+    <ul className="tree-team">
+      {agents.map((agent) => <li key={agent.id}><Node agent={agent} onOpen={onOpen} /></li>)}
+    </ul>
+  );
   return (
-    <div className="stack">
-      {ordered.map((directive) => (
-        <DirectiveRow key={directive.id} directive={directive} onSave={onSave} />
-      ))}
+    <div className="tree-branch">
+      <Node agent={branch.head} onOpen={onOpen} head />
+      {rest.length ? list(rest) : null}
+      {reels.length ? <><p className="tree-sub">Reel Studio</p>{list(reels)}</> : null}
     </div>
   );
 }
 
-function DirectiveRow({
-  directive,
-  onSave,
-}: {
-  directive: Directive;
-  onSave: (directive: Directive) => Promise<void>;
-}) {
-  const [status, setStatus] = useState<DirectiveStatus>(directive.status);
-  const [response, setResponse] = useState(directive.response ?? "");
-
+function Node({ agent, onOpen, head = false }: { agent: Agent; onOpen: (id: string) => void; head?: boolean }) {
+  const { data } = useHqContext();
+  const state = agentState(agent, data.actions, data.tasks);
+  const open = data.tasks.filter((task) => task.ownerId === agent.id && task.status === "open").length;
   return (
-    <article className="directive">
-      <p>{directive.text}</p>
-      <p className="meta">
-        {DIRECTIVE_STATUS_LABEL[directive.status]} · {formatStamp(directive.createdAt)}
+    <button type="button" className={`tree-node state-${state}${head ? " is-head" : ""}`} onClick={() => onOpen(agent.id)}>
+      <span className="tree-name">{agent.name}</span>
+      <span className="tree-state">{AGENT_STATE_LABEL[state]}</span>
+      {open ? <span className="pill" aria-label={`${open} open tasks`}>{open}</span> : null}
+    </button>
+  );
+}
+
+export function MessageForm({ label, onSend }: { label: string; onSend: (text: string) => Promise<void> }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      className="tree-message"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!text.trim()) return;
+        setBusy(true);
+        void onSend(text.trim()).then(() => setText("")).catch(() => undefined).finally(() => setBusy(false));
+      }}
+    >
+      <textarea aria-label={label} placeholder={label} value={text} onChange={(event) => setText(event.target.value)} maxLength={2000} rows={2} />
+      <button type="submit" className="primary" disabled={busy || !text.trim()}>Save message</button>
+    </form>
+  );
+}
+
+/** Agents that exist in the roster file but not in HQ yet. */
+function MissingAgents() {
+  const { data, canEdit, addAgents } = useHqContext();
+  const [busy, setBusy] = useState(false);
+  if (!canEdit) return null;
+  const known = new Set(data.agents.map((agent) => agent.id));
+  const missing = loadSeed().agents.filter((agent) => !known.has(agent.id));
+  if (!missing.length) return null;
+  return (
+    <div className="banner tree-banner">
+      <p>
+        <b>{missing.length} agents are not in HQ yet:</b>{" "}
+        {missing.map((agent) => (agent.mode === "parked" ? `${agent.name} (parked)` : agent.name)).join(", ")}.
       </p>
-      {directive.response ? <p className="response">{directive.response}</p> : null}
-      <div className="row">
-        <label>
-          Status
-          <select
-            value={status}
-            onChange={(event) => setStatus(event.target.value as DirectiveStatus)}
-          >
-            {DIRECTIVE_STATUSES.map((item) => (
-              <option key={item} value={item}>
-                {DIRECTIVE_STATUS_LABEL[item]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="grow">
-          Response
-          <input
-            value={response}
-            onChange={(event) => setResponse(event.target.value)}
-            maxLength={2000}
-          />
-        </label>
-        <button
-          type="button"
-          className="ghost"
-          onClick={() =>
-            void onSave({
-              ...directive,
-              status,
-              response: response.trim() || null,
-              updatedAt: new Date().toISOString(),
-            }).catch(() => undefined)
-          }
-        >
-          Update
-        </button>
-      </div>
-    </article>
+      <button type="button" className="primary" disabled={busy} onClick={() => { setBusy(true); void addAgents(missing).catch(() => undefined).finally(() => setBusy(false)); }}>
+        Add {missing.length} agents
+      </button>
+    </div>
+  );
+}
+
+function OldMessages() {
+  const { data, canEdit, logState, moveDirectives } = useHqContext();
+  const [busy, setBusy] = useState(false);
+  if (!canEdit || logState !== "ready") return null;
+  const known = new Set(data.actions.map((item) => item.id));
+  const left = data.directives.filter((item) => !known.has(directiveToAction(item).id)).length;
+  if (!left) return null;
+  return (
+    <div className="banner tree-banner">
+      <p>{left} earlier {left === 1 ? "message" : "messages"} to agents {left === 1 ? "is" : "are"} not in the activity log.</p>
+      <button type="button" className="ghost" disabled={busy} onClick={() => { setBusy(true); void moveDirectives().catch(() => undefined).finally(() => setBusy(false)); }}>
+        Copy to the log
+      </button>
+    </div>
   );
 }
