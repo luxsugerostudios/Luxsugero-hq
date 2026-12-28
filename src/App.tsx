@@ -10,6 +10,7 @@ import { visibleTasks } from "./lib/tasks";
 import { PublicView } from "./components/PublicView";
 import { StandupsPanel } from "./components/StandupsPanel";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { ProofProvider } from "./components/ui/ProofDialog";
 import { HqProvider, useHqContext } from "./lib/hq";
 
 void import("./lib/orbitScene");
@@ -51,7 +52,9 @@ export function App() {
         <PublicView />
       ) : (
         <HqProvider>
-          <Shell />
+          <ProofProvider>
+            <Shell />
+          </ProofProvider>
         </HqProvider>
       )}
     </>

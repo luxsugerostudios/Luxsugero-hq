@@ -232,6 +232,17 @@ Public read, founder write.
 
 `status` is `open` or `done`. `closedAt` is set when a task is marked done. `longTerm` and `flagAfterDays` are optional. Overdue means the task is open and the Asia/Kolkata calendar days since `givenDate` are greater than `flagAfterDays` when that number is set, otherwise 3. A long-term task (`longTerm: true`, usually `flagAfterDays: 7`) shows a Long-term badge. Optional `note`, `brand` (`stays`, `skybox`, `fh`, `braj`), and `inboxId` are public. Carried means open and the given date is before today.
 
+Finished tasks carry proof. `proofId` is the id of a row in `attachments`; the link itself never goes on the task, because tasks are public. `doneBy` and `doneByKind` (`person` or `agent`) say who did it, `proofCheck` is `pending`, `ok`, or `flagged`, `checker` is who looks at a flagged one, and `startedAt` is the first move to Doing. When the bot finishes a task it sends both rows in one file:
+
+```json
+{
+  "attachments": [{ "id": "proof-task-1", "parentType": "task", "parentId": "task-1", "name": "Proof: carousel", "url": "https://drive.google.com/file/d/FILE_ID/view", "addedBy": "dept-content", "addedAt": "2026-12-28T09:00:00.000Z" }],
+  "tasks": [{ "id": "task-1", "status": "done", "lane": "done", "closedAt": "2026-12-28T09:00:00.000Z", "updatedAt": "2026-12-28T09:00:00.000Z", "doneBy": "dept-content", "doneByKind": "agent", "proofId": "proof-task-1", "proofCheck": "pending", "checker": "hari-om" }]
+}
+```
+
+The Drive folder each person files proof in is set in HQ under Insights, Person review, Proof folders. It is stored in `config/proofFolders`, which only the team can read.
+
 Changes are logged at `tasks/{id}/history/{eventId}`:
 
 ```json

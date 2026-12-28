@@ -6,6 +6,7 @@ import { BRAND_COLOR } from "../lib/orbit";
 import { taskLane } from "../lib/tasks";
 import { BRAND_IDS, type BrandId, type Lane, type Task } from "../lib/types";
 import { AgeBadge } from "./ui/AgeBadge";
+import { useProof } from "./ui/ProofDialog";
 import { OwnerSelect, ownerLabel, useOwnerGroups } from "./ui/OwnerSelect";
 
 const STATUS_LABEL: Record<Lane, string> = { todo: "To do", doing: "Doing", waiting: "Waiting", done: "Done" };
@@ -23,6 +24,12 @@ export function makeTask(fields: Pick<Task, "title" | "ownerId" | "givenDate"> &
     note: "",
     brand: null,
     inboxId: null,
+    startedAt: null,
+    doneBy: null,
+    doneByKind: null,
+    proofId: null,
+    proofCheck: null,
+    checker: null,
     createdAt: now,
     updatedAt: now,
     ...fields,
@@ -105,7 +112,8 @@ function draftOf(task: Task): Draft {
 
 /**
  * Every task on one line. Owner, status and due date can be changed in the
- * row; nothing is saved until Save, and after saving a note says where the
+ * row; nothing is saved until Save. Marking done asks for proof
+ * straight away and saves the row with it. After saving, a note says where the
  * task went with a button that scrolls to it.
  */
 export function TaskList({
@@ -121,6 +129,7 @@ export function TaskList({
 }) {
   const hq = useHqContext();
   const groups = useOwnerGroups();
+  const { finish } = useProof();
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [saving, setSaving] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -154,30 +163,38 @@ export function TaskList({
   async function save(task: Task, draft: Draft) {
     setSaving(task.id);
     const parts: string[] = [];
-    try {
+    const finishing = draft.lane === "done" && taskLane(task) !== "done";
+    const edits = async () => {
       if (draft.ownerId !== task.ownerId) {
         await hq.reassignTask(task, draft.ownerId);
         parts.push(draft.ownerId === "unassigned" ? "Owner removed" : `Assigned to ${ownerLabel(draft.ownerId, groups)}`);
       }
+      // The date goes first: saving a whole task after closing it would wipe the closing time.
       const moved = { ...task, ownerId: draft.ownerId };
-      if (draft.lane !== taskLane(task)) {
-        await hq.placeTask(moved, draft.lane);
-        parts.push(`Moved to ${STATUS_LABEL[draft.lane]}`);
-      }
       if ((draft.dueDate || null) !== task.dueDate) {
         const dueDate = draft.dueDate || null;
         await hq.saveTask(
-          { ...moved, status: draft.lane === "done" ? "done" : moved.status, lane: draft.lane, dueDate, updatedAt: new Date().toISOString() },
+          { ...moved, dueDate, updatedAt: new Date().toISOString() },
           dueDate ? `Due ${formatDay(dueDate)}` : "Cleared the due date",
         );
         parts.push(dueDate ? `due ${formatDay(dueDate)}` : "no due date");
       }
+      if (draft.lane !== "done" && draft.lane !== taskLane(task)) {
+        await hq.placeTask(moved, draft.lane);
+        parts.push(`Moved to ${STATUS_LABEL[draft.lane]}`);
+      }
+    };
+    try {
+      if (finishing) {
+        if (!(await finish({ ...task, ownerId: draft.ownerId }, edits))) return;
+        parts.push("Marked done with proof");
+      } else await edits();
       setDrafts((current) => {
         const next = { ...current };
         delete next[task.id];
         return next;
       });
-      if (draft.lane === "done" && taskLane(task) !== "done") burst(window.innerWidth / 2, 120);
+      if (finishing) burst(window.innerWidth / 2, 120);
       const where =
         draft.lane === "done"
           ? "It is under Done this week."
@@ -239,11 +256,12 @@ export function TaskList({
                 className="tl-check"
                 checked={draft.lane === "done"}
                 disabled={!canUpdate}
-                title={draft.lane === "done" ? "Untick to reopen, then Save" : "Tick, then Save to mark done"}
+                title={draft.lane === "done" ? "Untick to reopen, then Save" : "Tick to add proof and mark done"}
                 aria-label={draft.lane === "done" ? `Reopen ${task.title}` : `Mark ${task.title} done`}
                 onChange={(event) => {
-                  const done = event.target.checked;
-                  edit({ lane: done ? "done" : base.lane === "done" ? "todo" : base.lane });
+                  if (!event.target.checked) edit({ lane: "todo" });
+                  else if (base.lane === "done") edit({ lane: "done" });
+                  else void save(task, { ...draft, lane: "done" });
                 }}
               />
               <button type="button" className="tl-title" title="Open notes and history" onClick={() => onOpen(task.id)}>
@@ -266,7 +284,11 @@ export function TaskList({
                 value={draft.lane}
                 disabled={!canUpdate}
                 aria-label={`Status of ${task.title}`}
-                onChange={(event) => edit({ lane: event.target.value as Lane })}
+                onChange={(event) => {
+                  const lane = event.target.value as Lane;
+                  if (lane === "done" && base.lane !== "done") void save(task, { ...draft, lane });
+                  else edit({ lane });
+                }}
               >
                 {(Object.keys(STATUS_LABEL) as Lane[]).map((key) => <option key={key} value={key}>{STATUS_LABEL[key]}</option>)}
               </select>

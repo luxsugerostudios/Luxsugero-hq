@@ -6,6 +6,7 @@ import { BRAND_COLOR, ORG, firstName, loadLevel, orgSeat } from "../lib/orbit";
 import { AgeBadge } from "./ui/AgeBadge";
 import { TaskDrawer } from "./ui/TaskDrawer";
 import { OwnerSelect } from "./ui/OwnerSelect";
+import { ProofLink, useProof } from "./ui/ProofDialog";
 import { BalancePanel } from "./ui/BalancePanel";
 import { QuickAssign, TaskList, sortForDesk } from "./TaskList";
 import { collapseOpenTasks, taskLane, type ShownTask } from "../lib/tasks";
@@ -40,6 +41,7 @@ type View = "list" | "matrix" | "radar";
 
 export function TasksPanel({ mode = "board" }: { mode?: "mine" | "board" }) {
   const hq = useHqContext();
+  const { finish } = useProof();
   const today = kolkataDay();
   const people = [...hq.data.people].sort((a, b) => a.order - b.order);
   const [brandFilter, setBrandFilter] = useState("all");
@@ -213,11 +215,18 @@ export function TasksPanel({ mode = "board" }: { mode?: "mine" | "board" }) {
       {view === "matrix" ? (
         <Matrix tasks={visible} people={people} today={today} dragOver={dragOver} setDragOver={setDragOver} expanded={expanded} setExpanded={setExpanded} onOpen={setDrawer} canDrag={hq.isAdmin} onMove={(task, column, ownerId) => {
           const next = async () => {
-            if (ownerId && ownerId !== task.ownerId) await hq.reassignTask(task, ownerId);
-            if (column === "done") await hq.setTaskStatus(task, "done");
-            else if (column === "todo" || column === "doing" || column === "waiting") await hq.placeTask(task, column);
+            const reassign = async () => {
+              if (ownerId && ownerId !== task.ownerId) await hq.reassignTask(task, ownerId);
+            };
+            if (column === "done") {
+              if (task.status === "done") return reassign();
+              if (await finish({ ...task, ownerId: ownerId ?? task.ownerId }, reassign)) burst(window.innerWidth / 2, 80);
+              return;
+            }
+            await reassign();
+            if (column === "todo" || column === "doing" || column === "waiting") await hq.placeTask(task, column);
           };
-          void next().then(() => { if (column === "done") burst(window.innerWidth / 2, 80); }).catch(() => undefined);
+          void next().catch(() => undefined);
         }} />
       ) : null}
       {view === "radar" ? (
@@ -463,6 +472,12 @@ function AssignForm({ onDone }: { onDone?: () => void }) {
           note: "",
           brand: brand || null,
           inboxId: null,
+          startedAt: null,
+          doneBy: null,
+          doneByKind: null,
+          proofId: null,
+          proofCheck: null,
+          checker: null,
           createdAt: now,
           updatedAt: now,
           ...longTermFields(longTerm),
@@ -526,7 +541,8 @@ export function TaskCard({
   emphasis?: boolean;
   showOwner?: boolean;
 }) {
-  const { isAdmin, isMember, personId, setTaskStatus, setTaskNote, deleteTask, saveTask, reassignTask, data } = useHqContext();
+  const { isAdmin, isMember, personId, reopenTask, setTaskNote, deleteTask, saveTask, reassignTask, data } = useHqContext();
+  const { finish } = useProof();
   const [picking, setPicking] = useState(false);
   const [note, setNote] = useState(task.note);
   const [editing, setEditing] = useState(false);
@@ -548,10 +564,12 @@ export function TaskCard({
   }, [task.status, task.note, task.title, task.dueDate, task.updatedAt]);
 
   async function tick(next: Task["status"], point?: { x: number; y: number }) {
-    setLocalStatus(next);
     setSaved(false);
     try {
-      await setTaskStatus(task, next);
+      if (next === "done") {
+        if (!(await finish(task))) return;
+      } else await reopenTask(task);
+      setLocalStatus(next);
       setSaved(true);
       if (next === "done" && point) burst(point.x, point.y);
       window.setTimeout(() => setSaved(false), 1200);
@@ -633,7 +651,7 @@ export function TaskCard({
           {overdue ? <span className="flag">Overdue</span> : null}
         </p>
       ) : (
-        <p className="meta">Done</p>
+        <p className="meta">Done · <ProofLink task={task} /></p>
       )}
       {canTick ? (
         <div className="row">

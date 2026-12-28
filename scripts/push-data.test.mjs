@@ -202,3 +202,14 @@ function walk(dir) {
   }
   return files;
 }
+
+test("the bot can file proof with a finished task", () => {
+  const at = "2026-12-28T09:00:00.000Z";
+  const link = { id: "proof-1", parentType: "task", parentId: "task-1", name: "Proof: post", url: "https://example.com/post/1", addedBy: "dept-content", addedAt: at };
+  const done = { id: "task-1", status: "done", lane: "done", closedAt: at, doneBy: "dept-content", doneByKind: "agent", proofId: "proof-1", proofCheck: "pending", checker: "hari-om" };
+  const { errors, ops } = buildPlan({ tasks: [done], attachments: [link] });
+  assert.deepEqual(errors, []);
+  assert.deepEqual(ops.map((op) => op.path).sort(), ["attachments/proof-1", "tasks/task-1"]);
+  assert.equal(buildPlan({ attachments: [{ ...link, url: "http://example.com" }] }).errors.length, 1);
+  assert.equal(buildPlan({ tasks: [{ ...done, proofId: "https://example.com/post/1" }] }).errors.length, 1);
+});

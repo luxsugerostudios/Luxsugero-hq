@@ -1391,3 +1391,15 @@ input, select, textarea { min-height: var(--control); }
 .pr-tag.late { background: var(--pink); color: var(--on-pink); }
 .pr-tag.ok { background: var(--surface); color: var(--good); }
 @media (max-width: 980px) { .pr-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .pr-cols { grid-template-columns: minmax(0, 1fr); } }
+
+/* Proof on done */
+.proof-back { z-index: 45; }
+.modal-back .form.proof { width: min(460px, 100%); display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.proof h3, .proof p { margin: 0; }
+.proof-task { font-weight: 600; overflow-wrap: anywhere; }
+.proof-link { color: var(--ink); font-weight: 600; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.proof-none { color: var(--muted); }
+.proof-folders { border-top: 1px solid var(--line); padding-top: 12px; }
+.proof-folders summary { cursor: pointer; font-weight: 600; }
+.proof-folders form { display: grid; gap: 8px; margin-top: 10px; }
+.proof-folders textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre; overflow-x: auto; }

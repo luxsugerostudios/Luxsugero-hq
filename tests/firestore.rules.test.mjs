@@ -13,7 +13,9 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  writeBatch,
 } from "firebase/firestore";
+import { completionFields, laneFields } from "../orchestrator/core/proof.ts";
 
 const FOUNDER = "luxsugerostudios@gmail.com";
 const HARI = "hari.om@example.com";
@@ -395,4 +397,57 @@ test("standup documents are shape-checked", async () => {
   await assertFails(setDoc(doc(db, "standups/s7"), standup("s7", { summary: "" })));
   await assertFails(setDoc(doc(db, "standups/s8"), standup("s8", { email: "x@y.z" })));
   await assertFails(setDoc(doc(db, "standups/s9"), standup("s9", { taskCount: 500 })));
+});
+
+function finishBatch(db, taskId, ownerId, fields = {}, link = {}) {
+  const proofId = `proof-${taskId}`;
+  const batch = writeBatch(db);
+  batch.set(doc(db, "attachments", proofId), {
+    id: proofId, parentType: "task", parentId: taskId, name: "Proof: Drive file",
+    url: "https://drive.google.com/file/d/abc/view", addedBy: ownerId, addedAt: STAMP, ...link,
+  });
+  batch.update(doc(db, "tasks", taskId), {
+    ...completionFields({ task: { ownerId, startedAt: null }, actorId: ownerId, agentIds: [], noOwnerIds: ["unassigned"], proofId, checker: "hari-om", now: STAMP }),
+    ...fields,
+  });
+  return batch.commit();
+}
+
+test("a member closes their own task with proof, and can reopen it", async () => {
+  const db = authed(DEBO).firestore();
+  await assertSucceeds(finishBatch(db, "t-debo", "debo"));
+  await assertSucceeds(updateDoc(doc(db, "tasks/t-debo"), laneFields({ ownerId: "debo", startedAt: null }, "doing", STAMP)));
+  await assertFails(finishBatch(db, "t-shrishti", "shrishti"));
+});
+
+test("a member cannot approve their own proof or sign for someone else", async () => {
+  const db = authed(DEBO).firestore();
+  await assertFails(finishBatch(db, "t-debo", "debo", { proofCheck: "ok" }));
+  await assertFails(finishBatch(db, "t-debo", "debo", { doneBy: "shrishti" }));
+  await assertFails(finishBatch(db, "t-debo", "debo", { doneByKind: "agent" }));
+  await assertFails(finishBatch(db, "t-debo", "debo", { proofId: "https://drive.google.com/x" }));
+});
+
+test("a member cannot swap the proof behind an approved check, but can still add a note", async () => {
+  await assertSucceeds(finishBatch(authed(HARI).firestore(), "t-debo", "debo", { proofCheck: "ok" }));
+  const db = authed(DEBO).firestore();
+  await assertFails(updateDoc(doc(db, "tasks/t-debo"), { proofId: "other" }));
+  await assertSucceeds(updateDoc(doc(db, "tasks/t-debo"), { note: "Sent to the client", updatedAt: STAMP }));
+});
+
+test("the HQ version before proof can still tick a task done", async () => {
+  await assertSucceeds(updateDoc(doc(authed(DEBO).firestore(), "tasks/t-debo"), { status: "done", lane: "done", closedAt: STAMP, updatedAt: STAMP }));
+});
+
+test("proof links and folders are for the team only", async () => {
+  await assertSucceeds(finishBatch(authed(DEBO).firestore(), "t-debo", "debo"));
+  const folders = { folders: { fh: { debo: "https://drive.google.com/drive/folders/aaaaaaaaaaaa" } }, updatedAt: STAMP };
+  await assertSucceeds(setDoc(doc(authed(HARI).firestore(), "config/proofFolders"), folders));
+  await assertSucceeds(getDoc(doc(authed(DEBO).firestore(), "config/proofFolders")));
+  await assertFails(setDoc(doc(authed(DEBO).firestore(), "config/proofFolders"), folders));
+  await assertFails(setDoc(doc(authed(HARI).firestore(), "config/proofFolders"), { ...folders, extra: 1 }));
+  for (const db of [env.unauthenticatedContext().firestore(), authed(GUEST).firestore()]) {
+    await assertFails(getDoc(doc(db, "config/proofFolders")));
+    await assertFails(getDoc(doc(db, "attachments/proof-t-debo")));
+  }
 });

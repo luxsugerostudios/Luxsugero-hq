@@ -94,6 +94,12 @@ export function mapTask(id: string, raw: unknown): Task | null {
     note: text(raw.note),
     brand: oneOf(raw.brand, BRAND_IDS),
     inboxId: text(raw.inboxId) || null,
+    startedAt: stamp(raw.startedAt),
+    doneBy: text(raw.doneBy) || null,
+    doneByKind: oneOf(raw.doneByKind, ["person", "agent"] as const),
+    proofId: text(raw.proofId) || null,
+    proofCheck: oneOf(raw.proofCheck, ["pending", "ok", "flagged"] as const),
+    checker: text(raw.checker) || null,
     createdAt: stamp(raw.createdAt) ?? "",
     updatedAt: stamp(raw.updatedAt) ?? "",
   };
