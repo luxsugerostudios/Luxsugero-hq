@@ -1,4 +1,4 @@
-import type { Agent, BrandId, Directive, Task } from "./types.ts";
+import type { Agent, BrandId, Directive, Person, Task } from "./types.ts";
 
 /** Owners that are buckets, not people. They never receive auto-balanced work. */
 export const BUCKET_IDS = new Set(["unassigned", "everyone"]);
@@ -61,16 +61,60 @@ export const ORG: OrgSeat[] = [
   { id: "abhay", name: "Abhay Bhati", title: "Director & Founder", reportsTo: null },
   { id: "hari-om", name: "Hari Om Mishra", title: "Operations & Automation Head · Project Head", reportsTo: "abhay" },
   { id: "shrishti", name: "Shrishti", title: "Marketing Head", reportsTo: "hari-om" },
-  { id: "debo", name: "Debo", title: "Content Head", reportsTo: "hari-om" },
   { id: "intikhab", name: "Intikhab", title: "Skybox Layouts, Sourcing & Invoicing", reportsTo: "hari-om" },
-  { id: "megha", name: "Megha", title: "F&H Sales", reportsTo: "hari-om" },
   { id: "gaurav", name: "Gaurav Choudhary", title: "International Logistics Head · F&H Sales", reportsTo: "hari-om" },
   { id: "mayank", name: "Mayank", title: "Marketing Intern", reportsTo: "shrishti" },
-  { id: "siddhant", name: "Siddhant", title: "Sales Trainee (Skybox)", reportsTo: "hari-om" },
+  { id: "sarthak", name: "Sarthak", title: "Content Intern", reportsTo: "hari-om" },
 ];
+
+/** Display names for people who may still appear on historical tasks. */
+const FORMER_NAMES: Record<string, string> = {
+  debo: "Debo",
+  madhav: "Debo",
+  megha: "Megha",
+  siddhant: "Siddhant",
+};
 
 export function orgSeat(id: string): OrgSeat | undefined {
   return ORG.find((seat) => seat.id === id);
+}
+
+export function formerName(id: string): string | undefined {
+  return FORMER_NAMES[id];
+}
+
+export function isActiveMember(id: string): boolean {
+  return Boolean(orgSeat(id)) || id === "everyone" || id === "unassigned";
+}
+
+/**
+ * Active roster for assignment, the team board, and crew lists.
+ * Firestore may still hold older people records; those stay out of this list.
+ * Missing org seats (except the founder) are added so titles stay current.
+ */
+export function activePeople(people: Person[]): Person[] {
+  const orgIds = new Set(ORG.map((seat) => seat.id));
+  const kept = people.filter(
+    (person) => orgIds.has(person.id) || person.id === "everyone" || person.id === "unassigned",
+  );
+  const known = new Set(kept.map((person) => person.id));
+  const extras = ORG.filter((seat) => seat.id !== "abhay" && !known.has(seat.id)).map((seat, index) => ({
+    id: seat.id,
+    name: seat.name,
+    role: seat.title,
+    order: kept.reduce((max, person) => Math.max(max, person.order), 0) + index + 1,
+  }));
+  return [...kept, ...extras];
+}
+
+export function displayName(id: string, people: Person[] = []): string {
+  if (id === "founder") return "Founder";
+  if (id === "admin") return "Admin";
+  const seat = orgSeat(id);
+  if (seat) return seat.name;
+  const person = people.find((item) => item.id === id);
+  if (person) return person.name;
+  return formerName(id) ?? id;
 }
 
 export function reportsToName(id: string | null): string {

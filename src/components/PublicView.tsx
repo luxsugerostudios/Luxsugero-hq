@@ -7,8 +7,8 @@ import { isFirebaseConfigured } from "../firebaseConfig";
 import { formatStamp, kolkataDay } from "../lib/dates";
 import { getServices } from "../lib/firebase";
 import { loadSeed } from "../lib/map";
-import { BRAND_COLOR } from "../lib/orbit";
-import { buildPublicSnapshot, type PublicSnapshot, type PublicTask } from "../lib/publicSnapshot";
+import { activePeople, BRAND_COLOR } from "../lib/orbit";
+import { buildPublicSnapshot, presentPublicSnapshot, type PublicSnapshot, type PublicTask } from "../lib/publicSnapshot";
 
 
 type PublicStatus = PublicTask["status"];
@@ -47,7 +47,7 @@ export function PublicView() {
         if (!snap.exists()) {
           if (import.meta.env.DEV) {
             const seed = loadSeed();
-            setSnapshot(buildPublicSnapshot({ ...seed, pipelines: [] }));
+            setSnapshot(presentPublicSnapshot(buildPublicSnapshot({ ...seed, people: activePeople(seed.people), pipelines: [] })));
             setPhase("ready");
             return;
           }
@@ -55,13 +55,13 @@ export function PublicView() {
           setPhase("empty");
           return;
         }
-        setSnapshot(snap.data() as PublicSnapshot);
+        setSnapshot(presentPublicSnapshot(snap.data() as PublicSnapshot));
         setPhase("ready");
       },
       () => {
         if (import.meta.env.DEV) {
           const seed = loadSeed();
-          setSnapshot(buildPublicSnapshot({ ...seed, pipelines: [] }));
+          setSnapshot(presentPublicSnapshot(buildPublicSnapshot({ ...seed, people: activePeople(seed.people), pipelines: [] })));
           setPhase("ready");
           return;
         }

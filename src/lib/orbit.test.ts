@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentState, loadLevel, planBalance } from "./orbit.ts";
+import { activePeople, agentState, displayName, loadLevel, ORG, planBalance } from "./orbit.ts";
 import type { Agent, Directive } from "./types.ts";
 
 const agent = (patch: Partial<Agent> = {}): Agent => ({
@@ -30,17 +30,32 @@ test("balance gives each task to the lightest person and skips buckets", () => {
     [{ id: "a" }, { id: "b" }, { id: "c" }],
     [
       { personId: "shrishti", count: 8 },
-      { personId: "megha", count: 0 },
+      { personId: "sarthak", count: 0 },
       { personId: "mayank", count: 1 },
       { personId: "unassigned", count: 0 },
       { personId: "everyone", count: 0 },
     ],
   );
   assert.deepEqual(plan, [
-    { taskId: "a", personId: "megha" },
-    { taskId: "b", personId: "megha" },
+    { taskId: "a", personId: "sarthak" },
+    { taskId: "b", personId: "sarthak" },
     { taskId: "c", personId: "mayank" },
   ]);
+});
+
+test("the active roster keeps current seats and drops people who are not on it", () => {
+  assert.equal(ORG.some((seat) => seat.id === "sarthak" && seat.title === "Content Intern"), true);
+  assert.equal(ORG.some((seat) => ["debo", "megha", "siddhant"].includes(seat.id)), false);
+  const roster = activePeople([
+    { id: "hari-om", name: "Hari Om", role: "", order: 1 },
+    { id: "debo", name: "Debo", role: "", order: 2 },
+    { id: "megha", name: "Megha", role: "", order: 3 },
+    { id: "siddhant", name: "Siddhant", role: "", order: 4 },
+    { id: "unassigned", name: "Unassigned", role: "", order: 5 },
+  ]);
+  assert.deepEqual(roster.map((person) => person.id).sort(), ["hari-om", "intikhab", "gaurav", "mayank", "sarthak", "shrishti", "unassigned"].sort());
+  assert.equal(displayName("debo", []), "Debo");
+  assert.equal(displayName("siddhant", []), "Siddhant");
 });
 
 test("balance with nobody to give work to returns nothing", () => {

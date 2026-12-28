@@ -1,5 +1,5 @@
 import { closedThisWeek, isOverdue, kolkataDay, stampToKolkataDay } from "./dates.ts";
-import { ORG, agentState, firstName, orgSeat, REPORTS_TO, type AgentState } from "./orbit.ts";
+import { ORG, agentState, firstName, formerName, orgSeat, REPORTS_TO, type AgentState } from "./orbit.ts";
 import { buildHqNotes } from "./observations.ts";
 import { KRAYA_BRANDS, KRAYA_LABEL } from "./pipeline.ts";
 import { visibleTasks } from "./tasks.ts";
@@ -54,6 +54,8 @@ function ownerLabel(ownerId: string, people: Person[], agents: Agent[] = []): { 
   if (seat) return { name: firstName(seat.name), kind: "person" };
   const person = people.find((item) => item.id === ownerId);
   if (person) return { name: firstName(person.name), kind: "person" };
+  const former = formerName(ownerId);
+  if (former) return { name: firstName(former), kind: "person" };
   const agent = agents.find((item) => item.id === ownerId);
   if (agent) return { name: safeText(agent.name, 80), kind: "ai" };
   return { name: "No owner", kind: "bucket" };
@@ -102,7 +104,7 @@ export function buildPublicSnapshot(input: {
     openByOwner.set(task.ownerId, (openByOwner.get(task.ownerId) ?? 0) + 1);
   }
   const fromRoster = input.people
-    .filter((person) => person.id !== "unassigned")
+    .filter((person) => person.id !== "unassigned" && (Boolean(orgSeat(person.id)) || person.id === "everyone"))
     .map((person) => ({
       name: firstName(orgSeat(person.id)?.name ?? person.name),
       title: orgSeat(person.id)?.title ?? "",
@@ -173,4 +175,24 @@ export function buildPublicSnapshot(input: {
 export function snapshotContentKey(snapshot: PublicSnapshot): string {
   const { publishedAt: _stamp, ...rest } = snapshot;
   return JSON.stringify(rest);
+}
+
+const FORMER_FIRST_NAMES = new Set(["Debo", "Megha", "Siddhant"]);
+
+function presentCrew(rows: PublicSnapshot["crew"]): PublicSnapshot["crew"] {
+  const titleByFirst = new Map(ORG.map((seat) => [firstName(seat.name), seat.title]));
+  const activeFirst = new Set([...titleByFirst.keys(), "Everyone"]);
+  return rows
+    .filter((row) => activeFirst.has(row.name) && !FORMER_FIRST_NAMES.has(row.name))
+    .map((row) => ({ ...row, title: titleByFirst.get(row.name) || row.title }));
+}
+
+/** Drop former crew from a published snapshot and fill current titles. */
+export function presentPublicSnapshot(snapshot: PublicSnapshot): PublicSnapshot {
+  const crew = presentCrew(snapshot.crew);
+  return {
+    ...snapshot,
+    crew,
+    orbit: { ...snapshot.orbit, crew: presentCrew(snapshot.orbit.crew) },
+  };
 }

@@ -15,13 +15,13 @@ test("routes tasks to the department that does that work", () => {
       t("fhlead", "Follow up F&H leads from the expo", "fh"),
       t("auto", "Set up WhatsApp automation for the CRM"),
     ],
-    { shrishti: 3, debo: 3, mayank: 1, "hari-om": 4, intikhab: 1, siddhant: 2, gaurav: 3, megha: 1 },
+    { shrishti: 3, sarthak: 1, mayank: 1, "hari-om": 4, intikhab: 1, gaurav: 3 },
   );
-  assert.equal(owner(plan, "blender"), "debo");
+  assert.equal(owner(plan, "blender"), "sarthak");
   assert.equal(owner(plan, "import"), "gaurav");
   assert.equal(owner(plan, "layout"), "intikhab");
-  assert.equal(owner(plan, "enq"), "siddhant");
-  assert.equal(owner(plan, "fhlead"), "megha");
+  assert.equal(owner(plan, "enq"), "gaurav");
+  assert.equal(owner(plan, "fhlead"), "gaurav");
   assert.equal(owner(plan, "auto"), "hari-om");
 });
 
@@ -53,13 +53,14 @@ test("unclear tasks go to the project head to route", () => {
 test("people missing from the roster are skipped", () => {
   const plan = planSmartBalance([t("v", "Edit the walkthrough video")], {}, undefined, new Set(["hari-om", "shrishti"]));
   assert.notEqual(owner(plan, "v"), "debo");
+  assert.equal(owner(plan, "v"), "hari-om");
 });
 
 test("a name in brackets or before a colon decides the owner", () => {
   const plan = planSmartBalance(
-    [t("m", "Complete dashboard update and region view by next Monday (Madhav)"), t("g", "Gaurav: share Woodman costing")],
-    { debo: 9, gaurav: 9, "hari-om": 0 },
+    [t("m", "Complete dashboard update and region view by next Monday (Sarthak)"), t("g", "Gaurav: share Woodman costing")],
+    { sarthak: 9, gaurav: 9, "hari-om": 0 },
   );
-  assert.equal(owner(plan, "m"), "debo");
+  assert.equal(owner(plan, "m"), "sarthak");
   assert.equal(owner(plan, "g"), "gaurav");
 });
