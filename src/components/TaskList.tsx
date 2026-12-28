@@ -153,7 +153,7 @@ export function TaskList({
   function showTask(id: string) {
     const row = document.querySelector(`[data-task="${id}"]`);
     if (!row) {
-      say({ text: "It is hidden by the current filter. Set Show to All open, or pick the person, to see it.", taskId: null });
+      say({ text: "It is hidden by the current filter. Finished tasks are under Done this week. For the rest, set Show to All open or pick the person.", taskId: null });
       return;
     }
     row.scrollIntoView({ behavior: "smooth", block: "center" });

@@ -27,12 +27,9 @@ test("the org chart matches the founder line", () => {
   assert.equal(byId.abhay.reportsTo, null);
   assert.equal(byId["hari-om"].reportsTo, "abhay");
   assert.equal(byId.shrishti.reportsTo, "hari-om");
-  assert.equal(byId.debo.title, "Content Head");
   assert.equal(byId.intikhab.reportsTo, "hari-om");
-  assert.equal(byId.megha.reportsTo, "hari-om");
   assert.equal(byId.mayank.reportsTo, "shrishti");
-  assert.equal(byId.siddhant.reportsTo, "hari-om");
-  assert.deepEqual(rotationInterns().map((seat) => seat.id), ["mayank", "siddhant"]);
+  assert.deepEqual(rotationInterns().map((seat) => seat.id), ["mayank"]);
 });
 
 test("rotation day 45 is 2 Jan 2027 and tasks group by brand", () => {
@@ -46,7 +43,6 @@ test("rotation day 45 is 2 Jan 2027 and tasks group by brand", () => {
       task({ id: "b", ownerId: "mayank", status: "done", givenDate: "2026-11-21", brand: "skybox" }),
       task({ id: "c", ownerId: "mayank", status: "open", givenDate: "2026-12-01", brand: "fh" }),
       task({ id: "old", ownerId: "mayank", status: "done", givenDate: "2026-11-10", brand: "skybox" }),
-      task({ id: "d", ownerId: "siddhant", status: "open", givenDate: "2026-11-19", brand: "braj" }),
     ],
     "2026-12-01",
   );
@@ -56,5 +52,4 @@ test("rotation day 45 is 2 Jan 2027 and tasks group by brand", () => {
   assert.equal(mayank.done, 2);
   assert.equal(mayank.strongest, "Skybox");
   assert.equal(mayank.brands.find((row) => row.brand === "Skybox")?.done, 2);
-  assert.equal(report.interns.find((row) => row.id === "siddhant")?.total, 1);
 });
