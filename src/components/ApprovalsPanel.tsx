@@ -43,7 +43,7 @@ export function ApprovalsPanel() {
       match(item) &&
       (!needle || [item.summary, item.detail, item.target, item.result, item.note, names.agent(item.actor)].some((text) => text?.toLowerCase().includes(needle))),
   );
-  const newRoutines = routines.filter((item) => !isRoutineApproved(item) && item.approvedVersion !== item.version);
+  const newRoutines = routines.filter((item) => item.approvedVersion !== item.version);
   const otherRoutines = routines.filter((item) => !newRoutines.includes(item));
 
   return (

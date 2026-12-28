@@ -1445,6 +1445,7 @@ input, select, textarea { min-height: var(--control); }
 .agent-give { display: grid; gap: var(--space-2); }
 .agent-give input, .agent-give select { width: 100%; min-width: 0; }
 .agent-give .row { flex-wrap: nowrap; }
+.agent-give .row button { flex: none; }
 .agent-tasks, .agent-log { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .agent-tasks li { display: flex; gap: 6px; align-items: center; }
 .agent-task { flex: 1; min-width: 0; display: flex; gap: var(--space-2); align-items: center; text-align: left; border: 0; border-radius: var(--radius-item); background: var(--surface-2); color: var(--ink); padding: 8px 12px; min-height: 40px; }
@@ -1462,6 +1463,7 @@ input, select, textarea { min-height: var(--control); }
 .ask h4 { font-size: 16px; }
 .ask-detail { white-space: pre-wrap; font-size: 14px; }
 .ask-flag { justify-self: start; background: var(--pink); color: var(--on-pink); border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 700; }
+.approvals .filters select { width: auto; flex: 0 1 220px; }
 .log-search { width: min(420px, 100%); }
 .log { list-style: none; margin: var(--space-2) 0; padding: 0; }
 .log-row { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: var(--space-4); padding: 12px 0; border-bottom: 1px solid var(--line); }

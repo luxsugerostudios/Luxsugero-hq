@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { canApprove } from "../orchestrator/core/actions.mjs";
+import { canApprove, canApproveRoutine } from "../orchestrator/core/actions.mjs";
 import { AgentsPanel } from "./components/AgentsPanel";
 import { ApprovalsPanel } from "./components/ApprovalsPanel";
 import { Header, bannerCopy } from "./components/Header";
@@ -94,7 +94,8 @@ function Shell() {
       ? visibleTasks(hq.data.tasks).filter((task) => task.ownerId === hq.personId && task.status === "open").length
       : null;
 
-  const toApprove = hq.data.actions.filter((item) => item.status === "proposed" && canApprove(hq.approver, item)).length;
+  const toApprove = hq.data.actions.filter((item) => item.status === "proposed" && canApprove(hq.approver, item)).length
+    + (canApproveRoutine(hq.approver) ? hq.data.routines.filter((item) => item.approvedVersion !== item.version).length : 0);
   const sections = NAV.filter((item) => item.id !== "approvals" || hq.isAdmin || hq.approver);
 
   function select(id: NavId) {
