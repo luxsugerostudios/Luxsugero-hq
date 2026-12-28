@@ -6,9 +6,11 @@ import { LANES } from "../../lib/types";
 import { actorName } from "../TasksPanel";
 import { PersonPicker } from "./PersonPicker";
 import { Attachments } from "./Attachments";
+import { ProofLink, useProof } from "./ProofDialog";
 
 export function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const hq = useHqContext();
+  const { finish } = useProof();
   const task = hq.data.tasks.find((item) => item.id === taskId);
   const [note, setNote] = useState(task?.note ?? "");
   const [longTerm, setLongTerm] = useState(Boolean(task?.longTerm));
@@ -38,12 +40,18 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () =>
           {task.dueDate ? ` · Due ${formatDay(task.dueDate)}` : " · No due date"}
           {` · ${task.lane ?? "todo"}`}
         </p>
+        {task.status === "done" ? (
+          <p className="meta">
+            {task.doneBy ? `Done by ${actorName(task.doneBy, hq.data.people)} · ` : ""}
+            <ProofLink task={task} />
+          </p>
+        ) : null}
         {canUpdate ? (
           <div className="drawer-actions">
             <button
               type="button"
               className="primary"
-              onClick={() => void hq.setTaskStatus(task, task.status === "done" ? "open" : "done").catch(() => undefined)}
+              onClick={() => void (task.status === "done" ? hq.reopenTask(task) : finish(task)).catch(() => undefined)}
             >
               {task.status === "done" ? "Reopen task" : "Mark done"}
             </button>
@@ -72,7 +80,7 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () =>
               value={task.status === "done" ? "done" : task.lane === "doing" || task.lane === "waiting" ? task.lane : "todo"}
               onChange={(event) => {
                 const lane = event.target.value as (typeof LANES)[number];
-                void hq.placeTask(task, lane).catch(() => undefined);
+                void (lane === "done" ? finish(task) : hq.placeTask(task, lane)).catch(() => undefined);
               }}
             >
               {LANES.map((lane) => <option key={lane} value={lane}>{lane}</option>)}

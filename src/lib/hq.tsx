@@ -28,6 +28,7 @@ import {
   type DocumentData,
 } from "firebase/firestore";
 import { FOUNDER_EMAIL, isFirebaseConfigured } from "../firebaseConfig";
+import { cleanFolderMap, completionFields, laneFields, type FolderMap } from "../../orchestrator/core/proof.ts";
 import { getServices } from "./firebase";
 import { kolkataDay } from "./dates";
 import {
@@ -44,7 +45,9 @@ import {
   mapAttachment,
   mapTask,
 } from "./map";
+import { BUCKET_IDS } from "./orbit";
 import { mapPipeline } from "./pipeline";
+import { checkerFor, personOf } from "./proof";
 import { buildPublicSnapshot, snapshotContentKey } from "./publicSnapshot";
 import type {
   DashboardData,
@@ -74,6 +77,10 @@ export type Phase = "unconfigured" | "connecting" | "live" | "denied" | "unreach
 
 const CONNECT_MS = 8000;
 
+export type OpenLane = Exclude<Lane, "done">;
+/** A new link, or a file already attached to the task. */
+export type Proof = { name: string; url: string } | { attachmentId: string };
+
 export type HqValue = {
   configured: boolean;
   phase: Phase;
@@ -91,8 +98,12 @@ export type HqValue = {
   signIn: () => Promise<void>;
   signOutUser: () => Promise<void>;
   saveTask: (task: Task, summary?: string) => Promise<void>;
-  setTaskStatus: (task: Task, status: Task["status"]) => Promise<void>;
-  placeTask: (task: Task, lane: Lane) => Promise<void>;
+  /** The only way to close a task: the proof and the finish are saved together. */
+  completeTask: (task: Task, proof: Proof) => Promise<void>;
+  reopenTask: (task: Task) => Promise<void>;
+  placeTask: (task: Task, lane: OpenLane) => Promise<void>;
+  proofFolders: FolderMap;
+  saveProofFolders: (folders: FolderMap) => Promise<void>;
   setTaskNote: (task: Task, note: string) => Promise<void>;
   reassignTask: (task: Task, ownerId: string) => Promise<void>;
   deleteTask: (id: string) => Promise<void>;
@@ -159,6 +170,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>(configured ? "connecting" : "unconfigured");
   const [data, setData] = useState<DashboardData>(() => loadSeed());
   const [actionError, setActionError] = useState<string | null>(null);
+  const [proofFolders, setProofFolders] = useState<FolderMap>({});
   const [rolesDoc, setRolesDoc] = useState<RolesDoc | null>(null);
   const [rolesState, setRolesState] = useState<"idle" | "loading" | "ready" | "denied">("idle");
 
@@ -351,6 +363,16 @@ export function HqProvider({ children }: { children: ReactNode }) {
     );
   }, [services, phase, isAdmin, isMember]);
 
+  // Drive folders for proof. Team-only, so the links stay out of the public repo.
+  useEffect(() => {
+    if (!services || phase !== "live" || (!isAdmin && !isMember)) return;
+    return onSnapshot(
+      doc(services.db, "config", "proofFolders"),
+      (snap) => setProofFolders(cleanFolderMap(snap.data()?.folders)),
+      () => setProofFolders({}),
+    );
+  }, [services, phase, isAdmin, isMember]);
+
   // Standup log: team can read, admins write. Empty until the rule is published.
   useEffect(() => {
     if (!services || phase !== "live" || (!isAdmin && !isMember)) return;
@@ -521,6 +543,12 @@ export function HqProvider({ children }: { children: ReactNode }) {
         note: task.note,
         brand: task.brand,
         inboxId: task.inboxId,
+        startedAt: task.startedAt,
+        doneBy: task.doneBy,
+        doneByKind: task.doneByKind,
+        proofId: task.proofId,
+        proofCheck: task.proofCheck,
+        checker: task.checker,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       };
@@ -574,24 +602,61 @@ export function HqProvider({ children }: { children: ReactNode }) {
         });
         await writeHistory(task.id, creating ? "created" : "updated", summary);
       },
-      async setTaskStatus(task, status) {
-        if (!services || (!isAdmin && !isMember)) {
-          const message = "Sign in with a registered account to update a task.";
+      proofFolders,
+      async saveProofFolders(folders) {
+        if (!services || !isAdmin) {
+          const message = "Only an admin can change the proof folders.";
           setActionError(message);
           throw new Error(message);
         }
-        const updatedAt = new Date().toISOString();
-        const closedAt = status === "done" ? updatedAt : null;
-        await updateDoc(doc(services.db, "tasks", task.id), {
-          status,
-          lane: status === "done" ? "done" : "todo",
-          closedAt,
-          updatedAt,
-        }).catch((error: unknown) => {
+        await setDoc(doc(services.db, "config", "proofFolders"), { folders, updatedAt: new Date().toISOString() }).catch((error: unknown) => {
           setActionError(readable(error));
           throw error;
         });
-        await writeHistory(task.id, "status", status === "done" ? "Marked done" : "Reopened");
+      },
+      async completeTask(task, proof) {
+        const mine = Boolean(personId && task.ownerId === personId);
+        if (!services || (!isAdmin && !(isMember && mine))) {
+          const message = "You can only finish your own tasks.";
+          setActionError(message);
+          throw new Error(message);
+        }
+        const now = new Date().toISOString();
+        const proofId = "attachmentId" in proof ? proof.attachmentId : crypto.randomUUID();
+        const batch = writeBatch(services.db);
+        if ("url" in proof) {
+          batch.set(doc(services.db, "attachments", proofId), {
+            id: proofId, parentType: "task", parentId: task.id, name: proof.name.slice(0, 120), url: proof.url, addedBy: actorId(), addedAt: now,
+          });
+        }
+        const done = completionFields({
+          task,
+          actorId: personOf(actorId()),
+          agentIds: data.agents.map((agent) => agent.id),
+          noOwnerIds: [...BUCKET_IDS],
+          proofId,
+          checker: "",
+          now,
+        });
+        batch.update(doc(services.db, "tasks", task.id), { ...done, checker: checkerFor(done.doneBy, data.history[task.id] ?? []) });
+        await batch.commit().catch((error: unknown) => {
+          setActionError(readable(error));
+          throw error;
+        });
+        await writeHistory(task.id, "status", "Marked done with proof");
+      },
+      async reopenTask(task) {
+        const mine = Boolean(personId && task.ownerId === personId);
+        if (!services || (!isAdmin && !(isMember && mine))) {
+          const message = "You can only reopen your own tasks.";
+          setActionError(message);
+          throw new Error(message);
+        }
+        await updateDoc(doc(services.db, "tasks", task.id), laneFields(task, "todo", new Date().toISOString())).catch((error: unknown) => {
+          setActionError(readable(error));
+          throw error;
+        });
+        await writeHistory(task.id, "status", "Reopened");
       },
       async placeTask(task, lane) {
         const mine = Boolean(personId && task.ownerId === personId);
@@ -600,18 +665,11 @@ export function HqProvider({ children }: { children: ReactNode }) {
           setActionError(message);
           throw new Error(message);
         }
-        const updatedAt = new Date().toISOString();
-        const status = lane === "done" ? "done" : "open";
-        await updateDoc(doc(services.db, "tasks", task.id), {
-          status,
-          lane,
-          closedAt: status === "done" ? updatedAt : null,
-          updatedAt,
-        }).catch((error: unknown) => {
+        await updateDoc(doc(services.db, "tasks", task.id), laneFields(task, lane, new Date().toISOString())).catch((error: unknown) => {
           setActionError(readable(error));
           throw error;
         });
-        const label = lane === "todo" ? "To do" : lane === "doing" ? "Doing" : lane === "waiting" ? "Waiting" : "Done";
+        const label = lane === "todo" ? "To do" : lane === "doing" ? "Doing" : "Waiting";
         await writeHistory(task.id, "status", `Moved to ${label}`);
       },
       async setTaskNote(task, note) {
@@ -725,6 +783,12 @@ export function HqProvider({ children }: { children: ReactNode }) {
           note: "",
           brand: item.brand,
           inboxId: item.id,
+          startedAt: null,
+          doneBy: null,
+          doneByKind: null,
+          proofId: null,
+          proofCheck: null,
+          checker: null,
           createdAt: now,
           updatedAt: now,
         };
@@ -768,6 +832,12 @@ export function HqProvider({ children }: { children: ReactNode }) {
           note: "",
           brand: item.brand,
           inboxId: item.id,
+          startedAt: null,
+          doneBy: null,
+          doneByKind: null,
+          proofId: null,
+          proofCheck: null,
+          checker: null,
           createdAt: now,
           updatedAt: now,
         };
@@ -913,6 +983,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
     isMember,
     personId,
     phase,
+    proofFolders,
     services,
     user,
     viewOnly,

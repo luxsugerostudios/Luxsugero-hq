@@ -115,12 +115,30 @@ service cloud.firestore {
       return isMember() && resource.data.ownerId == memberPersonId();
     }
 
+    // A member can file proof for their own work, but cannot mark it checked.
+    function memberProofOk() {
+      let d = request.resource.data;
+      let changed = d.diff(resource.data).affectedKeys();
+      return (!changed.hasAny(['proofId', 'proofCheck']) || d.get('proofCheck', null) == null || d.get('proofCheck', null) == 'pending')
+        && (!changed.hasAny(['doneBy']) || d.get('doneBy', null) == null || d.doneBy == memberPersonId())
+        && (!changed.hasAny(['doneByKind']) || d.get('doneByKind', null) == null || d.doneByKind == 'person')
+        && shortTextOrNull(d.get('proofId', null))
+        && shortTextOrNull(d.get('checker', null))
+        && shortTextOrNull(d.get('startedAt', null));
+    }
+
+    // Tasks are public, so these fields must stay ids and dates, never links.
+    function shortTextOrNull(value) {
+      return value == null || (value is string && value.size() <= 80 && !value.matches('.*[@/].*'));
+    }
+
     function memberTaskUpdate() {
       return memberOwnsTask()
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.status in ['open', 'done']
         && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'closedAt', 'updatedAt', 'note', 'lane'])
+            .hasOnly(['status', 'closedAt', 'updatedAt', 'note', 'lane', 'startedAt', 'doneBy', 'doneByKind', 'proofId', 'proofCheck', 'checker'])
+        && memberProofOk()
         && (!('lane' in request.resource.data) || request.resource.data.lane in ['todo', 'doing', 'waiting', 'done'])
         && taskTextSafe();
     }
@@ -335,6 +353,17 @@ service cloud.firestore {
           && resource.data.members[request.auth.token.email].size() > 0);
       allow list: if false;
       allow create, update, delete: if isFounder();
+    }
+
+    // Which Drive folder each person files proof in.
+    match /config/proofFolders {
+      allow get: if isTeam();
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['folders', 'updatedAt'])
+        && request.resource.data.folders is map
+        && request.resource.data.updatedAt is string;
+      allow delete: if isAdmin();
     }
 
     match /pipeline/{document=**} {

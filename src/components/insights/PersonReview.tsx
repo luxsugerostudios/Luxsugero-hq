@@ -4,6 +4,8 @@ import { diffDays, formatDay, isOverdue } from "../../lib/dates";
 import { useHqContext } from "../../lib/hq";
 import { ORG, orgSeat } from "../../lib/orbit";
 import { visibleTasks } from "../../lib/tasks";
+import { ProofFolders } from "../ui/ProofFolders";
+import { ProofLink } from "../ui/ProofDialog";
 import type { Task } from "../../lib/types";
 
 const pct = (v: number | null) => (v == null ? "—" : `${Math.round(v * 100)}%`);
@@ -99,6 +101,7 @@ export function PersonReview({ today, onOpen }: { today: string; onOpen?: (id: s
                     {onTime === null ? " · no due date" : onTime ? " · on time" : ` · late (due ${formatDay(task.dueDate!)})`}
                     {task.brand ? ` · ${BRAND[task.brand] ?? task.brand}` : ""}
                     {files(task) ? ` · ${files(task)} file${files(task) === 1 ? "" : "s"}` : ""}
+                    {" · "}<ProofLink task={task} />
                   </span>
                   {onTime === false ? <i className="pr-tag late">late</i> : onTime ? <i className="pr-tag ok">on time</i> : null}
                 </li>
@@ -125,6 +128,7 @@ export function PersonReview({ today, onOpen }: { today: string; onOpen?: (id: s
           </ul>
         </section>
       </div>
+      <ProofFolders />
     </article>
   );
 }

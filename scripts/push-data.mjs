@@ -36,6 +36,7 @@ const TOP_KEYS = new Set([
   "private",
   "roles",
   "inbox",
+  "attachments",
 ]);
 const LEAD_SECRETS = new Set([
   "name",
@@ -250,6 +251,13 @@ const TASKS = {
   note: stringField({ max: 2000, empty: true }),
   brand: nullOr(enumField(["stays", "skybox", "fh", "braj"])),
   inboxId: nullOr(idField(ID, "an inbox id")),
+  lane: nullOr(enumField(["todo", "doing", "waiting", "done"])),
+  startedAt: nullOr(stampField),
+  doneBy: nullOr(idField(ID, "a person or agent id")),
+  doneByKind: nullOr(enumField(["person", "agent"])),
+  proofId: nullOr(idField(ID, "an attachment id")),
+  proofCheck: nullOr(enumField(["pending", "ok", "flagged"])),
+  checker: nullOr(idField(ID, "a person id")),
   createdAt: stampField,
   updatedAt: stampField,
 };
@@ -282,6 +290,22 @@ const INBOX = {
   taskId: nullOr(idField(ID, "a task id")),
   createdAt: stampField,
   updatedAt: stampField,
+};
+
+const ATTACHMENTS = {
+  id: idField(ID, "a slug id"),
+  parentType: enumField(["task", "standup"]),
+  parentId: idField(ID, "a task or standup id"),
+  name: stringField({ max: 120 }),
+  url: (value, where, errors) => {
+    if (typeof value !== "string" || value.length > 800 || !/^https:\/\/\S+$/.test(value)) {
+      errors.push(`${where} must be an https link`);
+      return undefined;
+    }
+    return value;
+  },
+  addedBy: idField(ID, "a person or agent id"),
+  addedAt: stampField,
 };
 
 const AGENTS = {
@@ -504,6 +528,7 @@ export function buildPlan(payload) {
     { errors: [], ops: split.ops },
     { errors: [], ops: roles.ops },
     parseRecords("inbox", payload.inbox, INBOX, "id", (id) => `inbox/${id}`),
+    parseRecords("attachments", payload.attachments, ATTACHMENTS, "id", (id) => `attachments/${id}`),
     parseRecords("agents", payload.agents, AGENTS, "id", (id) => `agents/${id}`),
     parseRecords("brands", payload.brands, BRANDS, "id", (id) => `brands/${id}`),
     parseRecords("leads", payload.leads, LEADS, "code", (id) => `leads/${id}`, finishLead),

@@ -1,3 +1,4 @@
+import type { DoerKind, ProofCheck } from "../../orchestrator/core/proof.ts";
 export const BRAND_IDS = ["stays", "skybox", "fh", "braj"] as const;
 export type BrandId = (typeof BRAND_IDS)[number];
 
@@ -58,6 +59,13 @@ export type Task = {
   note: string;
   brand: BrandId | null;
   inboxId: string | null;
+  startedAt: string | null;
+  doneBy: string | null;
+  doneByKind: DoerKind | null;
+  /** The attachment that proves the work. The link itself is team-only, because tasks are public. */
+  proofId: string | null;
+  proofCheck: ProofCheck | null;
+  checker: string | null;
   createdAt: string;
   updatedAt: string;
 };
