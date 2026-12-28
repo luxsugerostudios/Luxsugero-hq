@@ -1,4 +1,6 @@
 import type { DoerKind, ProofCheck } from "../../orchestrator/core/proof.ts";
+import type { Action, Routine } from "../../orchestrator/core/actions.mjs";
+
 export const BRAND_IDS = ["stays", "skybox", "fh", "braj"] as const;
 export type BrandId = (typeof BRAND_IDS)[number];
 
@@ -22,10 +24,11 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const LANES = ["todo", "doing", "waiting", "done"] as const;
 export type Lane = (typeof LANES)[number];
 
+/** Founder messages from before the activity log. Read once, to move them into it. */
 export const DIRECTIVE_STATUSES = ["queued", "picked_up", "done"] as const;
 export type DirectiveStatus = (typeof DIRECTIVE_STATUSES)[number];
 
-export const AGENT_GROUPS = ["HQ", "Brand PM", "Department"] as const;
+export const AGENT_GROUPS = ["HQ", "Brand PM", "Department", "Agent"] as const;
 export type AgentGroup = (typeof AGENT_GROUPS)[number];
 
 export const BRAND_STATUSES = ["active", "paused", "founder-led"] as const;
@@ -44,6 +47,8 @@ export type Person = {
   role: string;
   order: number;
 };
+
+export type TaskVia = "hq" | "slack";
 
 export type Task = {
   id: string;
@@ -66,6 +71,8 @@ export type Task = {
   proofId: string | null;
   proofCheck: ProofCheck | null;
   checker: string | null;
+  /** Where the task was given. Empty on tasks from before this was recorded. */
+  via: TaskVia | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -100,6 +107,8 @@ export type InboxItem = {
 export type RolesDoc = {
   admins: string[];
   members: Record<string, string>;
+  /** Person id to the brands (or "company") they may approve for. */
+  approvers: Record<string, string[]>;
 };
 
 export type Agent = {
@@ -108,6 +117,8 @@ export type Agent = {
   group: AgentGroup;
   focus: string;
   waitingOnFounder: string[];
+  /** A parked agent should not run. Anything it does goes to the queue. */
+  mode: "active" | "parked";
   updatedAt: string;
   order: number;
 };
@@ -210,6 +221,8 @@ export type DashboardData = {
   pipelines: PipelineBoard[];
   standups: Standup[];
   attachments: Attachment[];
+  actions: Action[];
+  routines: Routine[];
 };
 
 export const EMPTY_DASHBOARD: DashboardData = {
@@ -225,4 +238,6 @@ export const EMPTY_DASHBOARD: DashboardData = {
   pipelines: [],
   standups: [],
   attachments: [],
+  actions: [],
+  routines: [],
 };

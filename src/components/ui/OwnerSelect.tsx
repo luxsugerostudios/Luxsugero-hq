@@ -1,12 +1,17 @@
 import { useHqContext } from "../../lib/hq";
 import { leaverName } from "../../lib/leavers";
-import { orgSeat } from "../../lib/orbit";
+import { agentLevel, orgSeat, type AgentLevel } from "../../lib/orbit";
 
 export type OwnerGroup = { label: string; options: { id: string; label: string }[] };
 
-/** People first (with Everyone), then Brand PMs, then other agents. */
+/** People first (with Everyone), then agents in the order of the agent tree. */
 export function useOwnerGroups(): OwnerGroup[] {
   const { data } = useHqContext();
+  const level = (...levels: AgentLevel[]) =>
+    [...data.agents]
+      .filter((agent) => levels.includes(agentLevel(agent)))
+      .sort((a, b) => a.order - b.order)
+      .map((agent) => ({ id: agent.id, label: agent.mode === "parked" ? `${agent.name} (parked)` : agent.name }));
   return [
     {
       label: "People",
@@ -15,14 +20,9 @@ export function useOwnerGroups(): OwnerGroup[] {
         .sort((a, b) => (a.id === "everyone" ? 1 : 0) - (b.id === "everyone" ? 1 : 0) || a.order - b.order)
         .map((person) => ({ id: person.id, label: orgSeat(person.id)?.name ?? person.name })),
     },
-    {
-      label: "Brand PMs",
-      options: data.agents.filter((agent) => agent.group === "Brand PM").map((agent) => ({ id: agent.id, label: agent.name })),
-    },
-    {
-      label: "Agents",
-      options: data.agents.filter((agent) => agent.group !== "Brand PM").map((agent) => ({ id: agent.id, label: agent.name })),
-    },
+    { label: "Brand PMs", options: level("pm") },
+    { label: "HQ and departments", options: level("hq", "department") },
+    { label: "Day-to-day agents", options: level("agent") },
   ].filter((group) => group.options.length > 0);
 }
 

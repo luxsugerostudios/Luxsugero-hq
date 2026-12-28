@@ -6,15 +6,19 @@ import {
   initializeTestEnvironment,
 } from "@firebase/rules-unit-testing";
 import {
+  collection,
   collectionGroup,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
+  query,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from "firebase/firestore";
+import { ACTION_KINDS, canApprove, decisionFields, recordReport } from "../orchestrator/core/actions.mjs";
 import { completionFields, laneFields } from "../orchestrator/core/proof.ts";
 
 const FOUNDER = "luxsugerostudios@gmail.com";
@@ -450,4 +454,106 @@ test("proof links and folders are for the team only", async () => {
     await assertFails(getDoc(doc(db, "config/proofFolders")));
     await assertFails(getDoc(doc(db, "attachments/proof-t-debo")));
   }
+});
+
+async function seedActions() {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await updateDoc(doc(db, "config/roles"), { approvers: { shrishti: ["skybox"], debo: ["company"] } });
+    for (const kind of ACTION_KINDS) {
+      for (const brand of ["skybox", null]) {
+        const id = `${kind}-${brand ?? "none"}`;
+        const { write } = recordReport({ id, actor: "hq-main", kind, summary: "Do it", brand, status: "proposed" }, null, { parked: true, routine: null, now: STAMP });
+        await setDoc(doc(db, "actions", id), write);
+      }
+    }
+    await setDoc(doc(db, "agents/hq-main"), { id: "hq-main", name: "HQ", group: "HQ", focus: "Runs HQ", mode: "active" });
+    await setDoc(doc(db, "routines/r1"), { id: "r1", name: "Sync", agentId: "hq-main", version: "v2", kinds: ["write"] });
+  });
+}
+
+const APPROVERS = [
+  [FOUNDER, { role: "founder", id: "founder" }],
+  [HARI, { role: "senior", id: "hari-om" }],
+  [SHRISHTI, { role: "scoped", id: "shrishti", areas: ["skybox"] }],
+  [DEBO, { role: "scoped", id: "debo", areas: ["company"] }],
+];
+
+for (const [email, who] of APPROVERS) {
+  test(`${who.id} can decide exactly what canApprove says`, async () => {
+    await seedActions();
+    const db = authed(email).firestore();
+    await Promise.all(
+      ACTION_KINDS.flatMap((kind) =>
+        ["skybox", null].map((brand) => {
+          const write = updateDoc(doc(db, "actions", `${kind}-${brand ?? "none"}`), decisionFields(who, "approved", "", STAMP));
+          return canApprove(who, { kind, brand }) ? assertSucceeds(write) : assertFails(write);
+        }),
+      ),
+    );
+  });
+}
+
+test("an approval is signed by the person giving it, and changes nothing else", async () => {
+  await seedActions();
+  const ref = doc(authed(HARI).firestore(), "actions/write-none");
+  const ok = decisionFields({ role: "senior", id: "hari-om" }, "approved", "", STAMP);
+  await assertFails(updateDoc(ref, { ...ok, approver: "founder" }));
+  await assertFails(updateDoc(ref, { ...ok, approverKind: "claude" }));
+  await assertFails(updateDoc(ref, { ...ok, summary: "Something else" }));
+  await assertFails(updateDoc(ref, { ...ok, status: "done" }));
+  await assertSucceeds(updateDoc(ref, { ...ok, status: "rejected", note: "Not now" }));
+  await assertSucceeds(updateDoc(ref, ok));
+  await assertFails(deleteDoc(ref));
+  await assertFails(deleteDoc(doc(authed(FOUNDER).firestore(), "actions/write-none")));
+});
+
+test("the log is for approvers and admins, and private rows for the founder and Hari Om", async () => {
+  await seedActions();
+  const all = (db) => getDocs(collection(db, "actions"));
+  const open = (db) => getDocs(query(collection(db, "actions"), where("private", "==", false)));
+  await assertSucceeds(all(authed(FOUNDER).firestore()));
+  await assertSucceeds(all(authed(HARI).firestore()));
+  await assertFails(all(authed(SHRISHTI).firestore()));
+  await assertSucceeds(open(authed(SHRISHTI).firestore()));
+  await assertSucceeds(open(authed(DEBO).firestore()));
+  for (const db of [authed(GUEST).firestore(), authed(EMPTY).firestore(), env.unauthenticatedContext().firestore()]) {
+    await assertFails(open(db));
+    await assertFails(getDoc(doc(db, "routines/r1")));
+  }
+});
+
+test("only the founder writes to agents, and nobody signed in can log work as an agent", async () => {
+  await seedActions();
+  const message = {
+    id: "m1", actor: "founder", kind: "instruction", summary: "Send the plan", detail: "", target: "hq-main", brand: null, status: "approved", private: true,
+    routineId: null, alreadyDone: false, approver: "founder", approverKind: "human", decidedAt: STAMP, note: null, result: null, proofUrl: null, createdAt: STAMP, updatedAt: STAMP,
+  };
+  await assertSucceeds(setDoc(doc(authed(FOUNDER).firestore(), "actions/m1"), message));
+  await assertFails(setDoc(doc(authed(HARI).firestore(), "actions/m2"), { ...message, id: "m2" }));
+  await assertFails(setDoc(doc(authed(FOUNDER).firestore(), "actions/m3"), { ...message, id: "m3", private: false }));
+  await assertFails(setDoc(doc(authed(FOUNDER).firestore(), "actions/m4"), { ...message, id: "m4", kind: "write" }));
+});
+
+test("a routine is approved at the version on file, by the founder or Hari Om", async () => {
+  await seedActions();
+  const approve = (id, version = "v2") => ({ approvedVersion: version, approvedBy: id, approvedAt: STAMP, active: true });
+  await assertFails(updateDoc(doc(authed(SHRISHTI).firestore(), "routines/r1"), approve("shrishti")));
+  await assertFails(updateDoc(doc(authed(HARI).firestore(), "routines/r1"), approve("hari-om", "v1")));
+  await assertFails(updateDoc(doc(authed(HARI).firestore(), "routines/r1"), { ...approve("hari-om"), kinds: ["delete"] }));
+  await assertSucceeds(updateDoc(doc(authed(HARI).firestore(), "routines/r1"), approve("hari-om")));
+  await assertSucceeds(updateDoc(doc(authed(FOUNDER).firestore(), "routines/r1"), { ...approve("founder"), active: false }));
+});
+
+test("Hari Om can park an agent but not edit it; Shrishti can do neither", async () => {
+  await seedActions();
+  await assertSucceeds(updateDoc(doc(authed(HARI).firestore(), "agents/hq-main"), { mode: "parked" }));
+  await assertFails(updateDoc(doc(authed(HARI).firestore(), "agents/hq-main"), { mode: "asleep" }));
+  await assertFails(updateDoc(doc(authed(HARI).firestore(), "agents/hq-main"), { focus: "Other" }));
+  await assertFails(updateDoc(doc(authed(SHRISHTI).firestore(), "agents/hq-main"), { mode: "active" }));
+});
+
+test("only the founder decides who else can approve", async () => {
+  await assertSucceeds(updateDoc(doc(authed(FOUNDER).firestore(), "config/roles"), { approvers: { shrishti: ["skybox"] } }));
+  await assertFails(updateDoc(doc(authed(HARI).firestore(), "config/roles"), { approvers: { "hari-om": ["fh"] } }));
 });

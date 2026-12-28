@@ -1,5 +1,10 @@
 rules_version = '2';
 
+// Agent actions and routines are admin-only: only people set approvals, and
+// finance, HR and founder messages are visible to the founder and Hari Om only.
+// The bot writes with a service account, which skips these rules, so
+// scripts/push-data.mjs applies the same limits to it.
+//
 // Public reads stay open. Task administration is the founder plus any verified
 // email listed in config/roles.admins (Hari Om and Shrishti).
 // Team members may only tick their own tasks and respond to inbox items tagged
@@ -272,9 +277,98 @@ service cloud.firestore {
       allow read: if true;
     }
 
+    // The operations head approves everything except finance.
+    function isSenior() {
+      return isListedAdmin() && isMember() && memberPersonId() == 'hari-om';
+    }
+
+    // People the founder gave an area: config/roles.approvers maps a person id
+    // to brand ids, or 'company' for work with no brand.
+    function approverAreas() {
+      return isMember() ? rolesData().get('approvers', {}).get(memberPersonId(), []) : [];
+    }
+
+    function isApprover() {
+      return isFounder() || isSenior() || approverAreas().size() > 0;
+    }
+
+    function approverId() {
+      return isFounder() ? 'founder' : memberPersonId();
+    }
+
+    // Mirrors canApprove in orchestrator/core/actions.mjs.
+    function canDecide(action) {
+      return isFounder()
+        || (isSenior() && !(action.kind in ['finance', 'question', 'instruction']))
+        || (action.kind in ['internal_msg', 'write', 'script', 'external_draft']
+          && (action.brand == null ? 'company' : action.brand) in approverAreas());
+    }
+
+    function noteOk(value) {
+      return value == null || (value is string && value.size() <= 2000);
+    }
+
+    function decisionOk() {
+      let d = request.resource.data;
+      return canDecide(resource.data)
+        && resource.data.status in ['proposed', 'approved', 'rejected']
+        && d.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'approver', 'approverKind', 'decidedAt', 'note', 'updatedAt'])
+        && d.status in ['approved', 'rejected']
+        && d.approver == approverId()
+        && d.approverKind == 'human'
+        && d.decidedAt is string
+        && d.updatedAt is string
+        && noteOk(d.note);
+    }
+
+    // The founder's own messages to agents: an answer to a question, or an instruction.
+    function founderMessageOk(actionId) {
+      let d = request.resource.data;
+      return isFounder()
+        && d.keys().hasOnly(['id', 'actor', 'kind', 'summary', 'detail', 'target', 'brand', 'status', 'private',
+            'routineId', 'alreadyDone', 'approver', 'approverKind', 'decidedAt', 'note', 'result', 'proofUrl', 'createdAt', 'updatedAt'])
+        && d.id == actionId
+        && d.kind in ['question', 'instruction']
+        && d.private == true
+        && d.status in ['approved', 'answered', 'done']
+        && d.approver == 'founder'
+        && d.approverKind == 'human'
+        && d.actor is string && d.actor.size() <= 80
+        && d.target is string && d.target.size() <= 120
+        && d.summary is string && d.summary.size() > 0 && d.summary.size() <= 2100
+        && noteOk(d.note)
+        && d.createdAt is string && d.updatedAt is string;
+    }
+
+    match /actions/{id} {
+      allow read: if isFounder() || isSenior()
+        || ((isListedAdmin() || approverAreas().size() > 0) && resource.data.private == false);
+      allow create: if founderMessageOk(id);
+      allow update: if decisionOk()
+        || (resource.data.kind in ['question', 'instruction'] && founderMessageOk(id));
+      allow delete: if false;
+    }
+
+    // The bot files a routine; a person approves that exact version.
+    match /routines/{id} {
+      allow read: if isAdmin() || isApprover();
+      allow create, delete: if false;
+      allow update: if (isFounder() || isSenior())
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['approvedVersion', 'approvedBy', 'approvedAt', 'active'])
+        && request.resource.data.active is bool
+        && (!request.resource.data.active || request.resource.data.approvedVersion == resource.data.version)
+        && request.resource.data.approvedBy == approverId()
+        && request.resource.data.approvedAt is string;
+    }
+
     match /agents/{id} {
       allow read: if true;
       allow create, update: if isFounder() && noContactOrMoneyFields();
+      allow update: if isSenior()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mode'])
+        && request.resource.data.mode in ['active', 'parked'];
       allow delete: if isFounder();
     }
 

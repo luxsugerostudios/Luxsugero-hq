@@ -479,6 +479,7 @@ function AssignForm({ onDone }: { onDone?: () => void }) {
           proofId: null,
           proofCheck: null,
           checker: null,
+          via: "hq",
           createdAt: now,
           updatedAt: now,
           ...longTermFields(longTerm),

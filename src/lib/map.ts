@@ -1,3 +1,4 @@
+import { ACTION_KINDS, ACTION_STATUSES, type Action, type Routine } from "../../orchestrator/core/actions.mjs";
 import seedJson from "../../seed/seed.json";
 import {
   AGENT_GROUPS,
@@ -100,6 +101,7 @@ export function mapTask(id: string, raw: unknown): Task | null {
     proofId: text(raw.proofId) || null,
     proofCheck: oneOf(raw.proofCheck, ["pending", "ok", "flagged"] as const),
     checker: text(raw.checker) || null,
+    via: oneOf(raw.via, ["hq", "slack"] as const),
     createdAt: stamp(raw.createdAt) ?? "",
     updatedAt: stamp(raw.updatedAt) ?? "",
   };
@@ -121,6 +123,7 @@ export function mapAgent(id: string, raw: unknown): Agent | null {
     group,
     focus: text(raw.focus) || "Awaiting first sync",
     waitingOnFounder: stringList(raw.waitingOnFounder),
+    mode: raw.mode === "parked" ? "parked" : "active",
     updatedAt: stamp(raw.updatedAt) ?? "",
     order: asNumber(raw.order),
   };
@@ -225,6 +228,59 @@ export function mapStandup(id: string, raw: unknown): Standup | null {
   };
 }
 
+export function mapAction(id: string, raw: unknown): Action | null {
+  if (!isRecord(raw)) return null;
+  const actor = text(raw.actor);
+  const summary = text(raw.summary);
+  const kind = oneOf(raw.kind, ACTION_KINDS);
+  const status = oneOf(raw.status, ACTION_STATUSES);
+  if (!id || !actor || !summary || !kind || !status) return null;
+  const createdAt = stamp(raw.createdAt) ?? "";
+  return {
+    id,
+    actor,
+    kind,
+    summary,
+    detail: text(raw.detail),
+    target: text(raw.target),
+    brand: oneOf(raw.brand, BRAND_IDS),
+    status,
+    private: raw.private === true,
+    routineId: text(raw.routineId) || null,
+    alreadyDone: raw.alreadyDone === true,
+    approver: text(raw.approver) || null,
+    approverKind: oneOf(raw.approverKind, ["human", "claude", "routine"] as const),
+    decidedAt: stamp(raw.decidedAt),
+    note: text(raw.note) || null,
+    result: text(raw.result) || null,
+    proofUrl: /^https:\/\/\S+$/.test(text(raw.proofUrl)) ? text(raw.proofUrl) : null,
+    createdAt,
+    updatedAt: stamp(raw.updatedAt) ?? createdAt,
+  };
+}
+
+export function mapRoutine(id: string, raw: unknown): Routine | null {
+  if (!isRecord(raw)) return null;
+  const name = text(raw.name);
+  const agentId = text(raw.agentId);
+  const version = text(raw.version);
+  if (!id || !name || !agentId || !version) return null;
+  return {
+    id,
+    name,
+    agentId,
+    trigger: text(raw.trigger),
+    kinds: ACTION_KINDS.filter((kind) => stringList(raw.kinds).includes(kind)),
+    instructions: text(raw.instructions),
+    version,
+    approvedVersion: text(raw.approvedVersion) || null,
+    approvedBy: text(raw.approvedBy) || null,
+    approvedAt: stamp(raw.approvedAt),
+    active: raw.active === true,
+    updatedAt: stamp(raw.updatedAt) ?? "",
+  };
+}
+
 export function mapDirective(id: string, raw: unknown): Directive | null {
   if (!isRecord(raw)) return null;
   const textBody = text(raw.text);
@@ -277,6 +333,8 @@ export function readDashboard(raw: unknown): DashboardData {
     pipelines: [],
     standups: [],
     attachments: [],
+    actions: [],
+    routines: [],
   };
 }
 

@@ -1,4 +1,5 @@
-import type { BrandStatus, DirectiveStatus, Stage, Temperature } from "./types";
+import type { ActionKind, ActionStatus } from "../../orchestrator/core/actions.mjs";
+import type { BrandStatus, Stage, Temperature } from "./types";
 
 export const STAGE_LABEL: Record<Stage, string> = {
   new: "New",
@@ -22,8 +23,27 @@ export const BRAND_STATUS_LABEL: Record<BrandStatus, string> = {
   "founder-led": "Founder-led",
 };
 
-export const DIRECTIVE_STATUS_LABEL: Record<DirectiveStatus, string> = {
-  queued: "Queued",
-  picked_up: "Picked up",
+export const ACTION_KIND_LABEL: Record<ActionKind, string> = {
+  read: "Looked something up",
+  memory: "Updated its notes",
+  internal_msg: "Team message",
+  write: "Change in our tools",
+  script: "Run a script",
+  external_draft: "Email draft",
+  announcement: "Team announcement",
+  finance: "Finance",
+  hr: "HR",
+  delete: "Delete something",
+  question: "Question for the founder",
+  instruction: "Message from the founder",
+};
+
+export const ACTION_STATUS_LABEL: Record<ActionStatus, string> = {
+  proposed: "Waiting",
+  approved: "Approved",
+  answered: "Answered",
+  rejected: "Rejected",
+  expired: "Expired",
   done: "Done",
+  failed: "Failed",
 };

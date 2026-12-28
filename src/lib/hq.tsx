@@ -21,18 +21,26 @@ import {
   collectionGroup,
   deleteDoc,
   doc,
+  FieldPath,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
   type DocumentData,
+  type Query,
 } from "firebase/firestore";
 import { FOUNDER_EMAIL, isFirebaseConfigured } from "../firebaseConfig";
+import { canApprove, canApproveRoutine, decisionFields, isDecidable, type Action, type Approver, type Routine } from "../../orchestrator/core/actions.mjs";
 import { cleanFolderMap, completionFields, laneFields, type FolderMap } from "../../orchestrator/core/proof.ts";
 import { getServices } from "./firebase";
 import { kolkataDay } from "./dates";
 import {
   loadSeed,
+  mapAction,
   mapAgent,
   mapBrand,
   mapDirective,
@@ -41,18 +49,20 @@ import {
   mapLead,
   mapPerson,
   mapPrivateLead,
+  mapRoutine,
   mapStandup,
   mapAttachment,
   mapTask,
 } from "./map";
 import { withoutLeavers } from "./leavers";
+import { directiveToAction } from "./messages";
 import { BUCKET_IDS } from "./orbit";
 import { mapPipeline } from "./pipeline";
 import { checkerFor, personOf } from "./proof";
 import { buildPublicSnapshot, snapshotContentKey } from "./publicSnapshot";
 import type {
+  Agent,
   DashboardData,
-  Directive,
   InboxItem,
   Lane,
   Lead,
@@ -114,7 +124,22 @@ export type HqValue = {
   convertInbox: (item: InboxItem, ownerId: string) => Promise<void>;
   saveLead: (lead: Lead, privateLead: PrivateLead | null) => Promise<void>;
   deleteLead: (code: string) => Promise<void>;
-  saveDirective: (directive: Directive) => Promise<void>;
+  /** What this person may approve, or null. */
+  approver: Approver | null;
+  /** "off" means firestore.rules with the activity log is not published yet. */
+  logState: "loading" | "ready" | "off";
+  decideAction: (action: Action, verdict: "approved" | "rejected", note?: string) => Promise<void>;
+  setRoutineActive: (routine: Routine, active: boolean) => Promise<void>;
+  /** The founder's answer or instruction to an agent, kept in the activity log. */
+  saveMessage: (action: Action) => Promise<void>;
+  /** Copy messages from before the activity log into it. */
+  moveDirectives: () => Promise<void>;
+  setAgentMode: (agent: Agent, mode: Agent["mode"]) => Promise<void>;
+  addAgents: (agents: Agent[]) => Promise<void>;
+  /** Person id to the areas they may approve for. Founder only. */
+  approverAreas: Record<string, string[]>;
+  approverCandidates: string[];
+  setApproverAreas: (personId: string, areas: string[]) => Promise<void>;
   saveStandup: (standup: Standup) => Promise<void>;
   deleteStandup: (id: string) => Promise<void>;
   addAttachment: (item: Attachment) => Promise<void>;
@@ -173,6 +198,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [proofFolders, setProofFolders] = useState<FolderMap>({});
   const [rolesDoc, setRolesDoc] = useState<RolesDoc | null>(null);
+  const [logState, setLogState] = useState<HqValue["logState"]>("loading");
   const [rolesState, setRolesState] = useState<"idle" | "loading" | "ready" | "denied">("idle");
 
   const founderAccount = Boolean(
@@ -217,6 +243,13 @@ export function HqProvider({ children }: { children: ReactNode }) {
   const isAdmin = (access === "admin" && phase === "live") || preview?.access === "admin";
   const isMember = (access === "member" && phase === "live") || preview?.access === "member";
   const viewOnly = access === "guest";
+  const areaKey = (rolesDoc?.approvers[mappedPerson] ?? []).join("|");
+  const approver = useMemo<Approver | null>(() => {
+    if (canEdit || preview?.access === "admin") return { role: "founder", id: "founder" };
+    if (phase !== "live" || !mappedPerson) return null;
+    if (listedAdmin && mappedPerson === "hari-om") return { role: "senior", id: mappedPerson };
+    return areaKey ? { role: "scoped", id: mappedPerson, areas: areaKey.split("|") } : null;
+  }, [canEdit, preview?.access, phase, mappedPerson, listedAdmin, areaKey]);
 
   useEffect(() => {
     if (!services) return;
@@ -409,6 +442,48 @@ export function HqProvider({ children }: { children: ReactNode }) {
     };
   }, [services, phase, isAdmin, isMember]);
 
+  // Activity log and routines. Finance, HR and founder messages stay with the
+  // founder and the operations head, so everyone else asks for the open rows only.
+  const seesAll = approver?.role === "founder" || approver?.role === "senior";
+  const seesLog = isAdmin || Boolean(approver);
+  useEffect(() => {
+    if (!services || !user || phase !== "live" || !seesLog) return;
+    const actions = collection(services.db, "actions");
+    const parts = new Map<string, Action[]>();
+    const listen = (key: string, source: Query) =>
+      onSnapshot(
+        source,
+        (snap) => {
+          parts.set(key, mapped(snap.docs, mapAction));
+          const byId = new Map([...parts.values()].flat().map((item) => [item.id, item]));
+          const rows = [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          setData((prev) => ({ ...prev, actions: rows }));
+          setLogState("ready");
+        },
+        () => {
+          setLogState("off");
+          setData((prev) => ({ ...prev, actions: [] }));
+        },
+      );
+    const unsubs = seesAll
+      ? [
+          listen("waiting", query(actions, where("status", "==", "proposed"))),
+          listen("recent", query(actions, orderBy("createdAt", "desc"), limit(500))),
+        ]
+      : [listen("open", query(actions, where("private", "==", false)))];
+    unsubs.push(
+      onSnapshot(
+        collection(services.db, "routines"),
+        (snap) => setData((prev) => ({ ...prev, routines: mapped(snap.docs, mapRoutine) })),
+        () => setData((prev) => ({ ...prev, routines: [] })),
+      ),
+    );
+    return () => {
+      for (const unsub of unsubs) unsub();
+      setData((prev) => ({ ...prev, actions: [], routines: [] }));
+    };
+  }, [services, user, phase, seesLog, seesAll]);
+
   const publishedKey = useRef("");
   useEffect(() => {
     if (!services || phase !== "live" || !isAdmin) return;
@@ -442,11 +517,11 @@ export function HqProvider({ children }: { children: ReactNode }) {
       doc(services.db, "config", "roles"),
       (snap) => {
         if (!snap.exists()) {
-          setRolesDoc({ admins: [], members: {} });
+          setRolesDoc({ admins: [], members: {}, approvers: {} });
           setRolesState("ready");
           return;
         }
-        const raw = snap.data() as { admins?: unknown; members?: unknown };
+        const raw = snap.data() as { admins?: unknown; members?: unknown; approvers?: unknown };
         const admins = Array.isArray(raw.admins)
           ? raw.admins.filter((item): item is string => typeof item === "string")
           : [];
@@ -456,7 +531,13 @@ export function HqProvider({ children }: { children: ReactNode }) {
             members[key.toLowerCase()] = typeof value === "string" ? value : "";
           }
         }
-        setRolesDoc({ admins, members });
+        const approvers: Record<string, string[]> = {};
+        if (raw.approvers && typeof raw.approvers === "object") {
+          for (const [key, value] of Object.entries(raw.approvers)) {
+            if (Array.isArray(value)) approvers[key] = value.filter((item): item is string => typeof item === "string");
+          }
+        }
+        setRolesDoc({ admins, members, approvers });
         setRolesState("ready");
       },
       (error) => {
@@ -512,6 +593,13 @@ export function HqProvider({ children }: { children: ReactNode }) {
       return services.db;
     }
 
+    async function save(write: Promise<void>) {
+      await write.catch((error: unknown) => {
+        setActionError(readable(error));
+        throw error;
+      });
+    }
+
     function actorId() {
       return personId || (founderAccount ? "founder" : "admin");
     }
@@ -549,6 +637,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
         proofId: task.proofId,
         proofCheck: task.proofCheck,
         checker: task.checker,
+        via: task.via,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       };
@@ -789,6 +878,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
           proofId: null,
           proofCheck: null,
           checker: null,
+          via: "hq",
           createdAt: now,
           updatedAt: now,
         };
@@ -838,6 +928,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
           proofId: null,
           proofCheck: null,
           checker: null,
+          via: "hq",
           createdAt: now,
           updatedAt: now,
         };
@@ -895,23 +986,64 @@ export function HqProvider({ children }: { children: ReactNode }) {
           throw error;
         });
       },
-      async saveDirective(directive) {
+      approver,
+      logState,
+      async decideAction(action, verdict, note = "") {
+        if (!services || !approver || !canApprove(approver, action) || !isDecidable(action)) {
+          const message = "You can't decide this one. It needs someone with the right approval.";
+          setActionError(message);
+          throw new Error(message);
+        }
+        await save(updateDoc(doc(services.db, "actions", action.id), decisionFields(approver, verdict, note, new Date().toISOString())));
+      },
+      async setRoutineActive(routine, active) {
+        if (!services || !approver || !canApproveRoutine(approver)) {
+          const message = "Only the founder or Hari Om can approve a routine.";
+          setActionError(message);
+          throw new Error(message);
+        }
+        await save(
+          updateDoc(doc(services.db, "routines", routine.id), {
+            active,
+            approvedVersion: active ? routine.version : routine.approvedVersion,
+            approvedBy: approver.id,
+            approvedAt: new Date().toISOString(),
+          }),
+        );
+      },
+      async saveMessage(action) {
         const db = await requireDb();
-        await writeBatch(db)
-          .set(doc(db, "directives", directive.id), {
-            id: directive.id,
-            agentId: directive.agentId,
-            text: directive.text,
-            status: directive.status,
-            response: directive.response,
-            createdAt: directive.createdAt,
-            updatedAt: directive.updatedAt,
-          })
-          .commit()
-          .catch((error: unknown) => {
-            setActionError(readable(error));
-            throw error;
-          });
+        await save(setDoc(doc(db, "actions", action.id), { ...action }));
+      },
+      async moveDirectives() {
+        const db = await requireDb();
+        const known = new Set(data.actions.map((item) => item.id));
+        const rows = data.directives.map(directiveToAction).filter((item) => !known.has(item.id));
+        for (let index = 0; index < rows.length; index += 400) {
+          const batch = writeBatch(db);
+          for (const row of rows.slice(index, index + 400)) batch.set(doc(db, "actions", row.id), { ...row });
+          await save(batch.commit());
+        }
+      },
+      async setAgentMode(agent, mode) {
+        if (!services || !approver || !canApproveRoutine(approver)) {
+          const message = "Only the founder or Hari Om can park an agent.";
+          setActionError(message);
+          throw new Error(message);
+        }
+        await save(updateDoc(doc(services.db, "agents", agent.id), { mode }));
+      },
+      async addAgents(agents) {
+        const db = await requireDb();
+        const batch = writeBatch(db);
+        for (const agent of agents) batch.set(doc(db, "agents", agent.id), { ...agent });
+        await save(batch.commit());
+      },
+      approverAreas: rolesDoc?.approvers ?? {},
+      approverCandidates: [...new Set(Object.values(rolesDoc?.members ?? {}))].filter((id) => id && id !== "hari-om" && id !== "founder" && id !== "abhay"),
+      async setApproverAreas(id, areas) {
+        const db = await requireDb();
+        await save(updateDoc(doc(db, "config", "roles"), new FieldPath("approvers", id), areas));
       },
       async addAttachment(item) {
         if (!services || (!isAdmin && !isMember)) {
@@ -974,6 +1106,9 @@ export function HqProvider({ children }: { children: ReactNode }) {
     };
   }, [
     actionError,
+    approver,
+    logState,
+    rolesDoc,
     canEdit,
     access,
     configured,
