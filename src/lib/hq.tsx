@@ -45,6 +45,7 @@ import {
   mapAttachment,
   mapTask,
 } from "./map";
+import { withoutLeavers } from "./leavers";
 import { BUCKET_IDS } from "./orbit";
 import { mapPipeline } from "./pipeline";
 import { checkerFor, personOf } from "./proof";
@@ -256,8 +257,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
       settled = true;
       setData((prev) => ({
         ...prev,
-        people: buffer.people,
-        tasks: buffer.tasks,
+        ...withoutLeavers({ people: buffer.people, tasks: buffer.tasks }),
         agents: buffer.agents,
         brands: buffer.brands,
         leads: buffer.leads,

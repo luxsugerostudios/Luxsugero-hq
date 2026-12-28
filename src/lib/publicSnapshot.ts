@@ -1,5 +1,6 @@
 import { closedThisWeek, isOverdue, kolkataDay, stampToKolkataDay } from "./dates.ts";
 import { ORG, agentState, firstName, orgSeat, REPORTS_TO, type AgentState } from "./orbit.ts";
+import { leaverName, withoutLeavers } from "./leavers.ts";
 import { buildHqNotes } from "./observations.ts";
 import { KRAYA_BRANDS, KRAYA_LABEL } from "./pipeline.ts";
 import { visibleTasks } from "./tasks.ts";
@@ -54,6 +55,8 @@ function ownerLabel(ownerId: string, people: Person[], agents: Agent[] = []): { 
   if (seat) return { name: firstName(seat.name), kind: "person" };
   const person = people.find((item) => item.id === ownerId);
   if (person) return { name: firstName(person.name), kind: "person" };
+  const left = leaverName(ownerId);
+  if (left) return { name: left, kind: "person" };
   const agent = agents.find((item) => item.id === ownerId);
   if (agent) return { name: safeText(agent.name, 80), kind: "ai" };
   return { name: "No owner", kind: "bucket" };
@@ -66,7 +69,7 @@ function taskStatus(task: Task, today: string): PublicTaskStatus {
   return isOverdue(task.status, task.givenDate, today, task.flagAfterDays, task.longTerm) ? "overdue" : "open";
 }
 
-export function buildPublicSnapshot(input: {
+export function buildPublicSnapshot(raw: {
   people: Person[];
   tasks: Task[];
   agents: Agent[];
@@ -75,6 +78,7 @@ export function buildPublicSnapshot(input: {
   today?: string;
   publishedAt?: string;
 }): PublicSnapshot {
+  const input = withoutLeavers(raw);
   const today = input.today ?? kolkataDay();
   const tasks = visibleTasks(input.tasks);
   const openTasks = tasks.filter((task) => task.status === "open");

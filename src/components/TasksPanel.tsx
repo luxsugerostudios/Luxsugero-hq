@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { addDays, closedThisWeek, daysOpen, formatDay, isCarriedForward, isOverdue, kolkataDay, weekBounds } from "../lib/dates";
 import { burst } from "../lib/burst";
 import { useHqContext } from "../lib/hq";
+import { leaverName } from "../lib/leavers";
 import { BRAND_COLOR, ORG, firstName, loadLevel, orgSeat } from "../lib/orbit";
 import { AgeBadge } from "./ui/AgeBadge";
 import { TaskDrawer } from "./ui/TaskDrawer";
@@ -25,7 +26,7 @@ function longTermFields(checked: boolean): { longTerm: boolean; flagAfterDays: n
 export function actorName(personId: string, people: Person[]): string {
   if (personId === "founder") return "Founder";
   if (personId === "admin") return "Admin";
-  return people.find((person) => person.id === personId)?.name ?? personId;
+  return people.find((person) => person.id === personId)?.name ?? leaverName(personId) ?? personId;
 }
 
 function ownerLine(ownerId: string, people: Person[], agents: { id: string; name: string }[] = []): string {

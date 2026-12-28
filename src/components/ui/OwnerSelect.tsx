@@ -1,4 +1,5 @@
 import { useHqContext } from "../../lib/hq";
+import { leaverName } from "../../lib/leavers";
 import { orgSeat } from "../../lib/orbit";
 
 export type OwnerGroup = { label: string; options: { id: string; label: string }[] };
@@ -31,7 +32,7 @@ export function ownerLabel(id: string, groups: OwnerGroup[]): string {
     const hit = group.options.find((option) => option.id === id);
     if (hit) return hit.label;
   }
-  return id;
+  return leaverName(id) ?? id;
 }
 
 /** One dropdown for picking a task owner. `allowNone` adds a "No owner" choice. */
@@ -61,7 +62,7 @@ export function OwnerSelect({
       onChange={(event) => onChange(event.target.value)}
     >
       {allowNone || value === "unassigned" ? <option value="unassigned">No owner</option> : null}
-      {!known ? <option value="" disabled>Pick an owner</option> : null}
+      {!known ? <option value="" disabled>{leaverName(value) ? `${leaverName(value)} (left)` : "Pick an owner"}</option> : null}
       {groups.map((group) => (
         <optgroup key={group.label} label={group.label}>
           {group.options.map((option) => (

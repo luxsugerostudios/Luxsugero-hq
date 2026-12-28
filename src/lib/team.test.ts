@@ -8,20 +8,16 @@ const owner = (plan: ReturnType<typeof planSmartBalance>, id: string) => plan.fi
 test("routes tasks to the department that does that work", () => {
   const plan = planSmartBalance(
     [
-      t("blender", "Install Blender software and prepare for 3D rendering work"),
       t("import", "Coordinate foreign client requirements and import logistics"),
       t("layout", "Finish Skybox sorting and pending layouts", "skybox"),
-      t("enq", "Reply to new enquiries from the website", "skybox"),
-      t("fhlead", "Follow up F&H leads from the expo", "fh"),
+      t("fhsale", "Close the F&H sales deal with the client", "fh"),
       t("auto", "Set up WhatsApp automation for the CRM"),
     ],
-    { shrishti: 3, debo: 3, mayank: 1, "hari-om": 4, intikhab: 1, siddhant: 2, gaurav: 3, megha: 1 },
+    { shrishti: 3, mayank: 1, "hari-om": 4, intikhab: 1, gaurav: 3 },
   );
-  assert.equal(owner(plan, "blender"), "debo");
   assert.equal(owner(plan, "import"), "gaurav");
   assert.equal(owner(plan, "layout"), "intikhab");
-  assert.equal(owner(plan, "enq"), "siddhant");
-  assert.equal(owner(plan, "fhlead"), "megha");
+  assert.equal(owner(plan, "fhsale"), "gaurav");
   assert.equal(owner(plan, "auto"), "hari-om");
 });
 
@@ -51,15 +47,15 @@ test("unclear tasks go to the project head to route", () => {
 });
 
 test("people missing from the roster are skipped", () => {
-  const plan = planSmartBalance([t("v", "Edit the walkthrough video")], {}, undefined, new Set(["hari-om", "shrishti"]));
-  assert.notEqual(owner(plan, "v"), "debo");
+  const plan = planSmartBalance([t("v", "Finish the floor plan layout")], {}, undefined, new Set(["hari-om", "shrishti"]));
+  assert.notEqual(owner(plan, "v"), "intikhab");
 });
 
 test("a name in brackets or before a colon decides the owner", () => {
   const plan = planSmartBalance(
-    [t("m", "Complete dashboard update and region view by next Monday (Madhav)"), t("g", "Gaurav: share Woodman costing")],
-    { debo: 9, gaurav: 9, "hari-om": 0 },
+    [t("m", "Complete dashboard update and region view by next Monday (Mayank)"), t("g", "Gaurav: share Woodman costing")],
+    { mayank: 9, gaurav: 9, "hari-om": 0 },
   );
-  assert.equal(owner(plan, "m"), "debo");
+  assert.equal(owner(plan, "m"), "mayank");
   assert.equal(owner(plan, "g"), "gaurav");
 });
