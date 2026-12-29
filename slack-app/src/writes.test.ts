@@ -72,6 +72,13 @@ describe("newTask", () => {
     assert.equal(data(write).note, "mail (email removed)");
   });
 
+  it("keeps typed angle brackets", () => {
+    const typed = { ...form, title: "Check a < b and c > d", note: "if x < y or y > z" };
+    const [write] = newTask("t9", typed, "hari-om", now, today);
+    assert.equal(data(write).title, typed.title);
+    assert.equal(data(write).note, typed.note);
+  });
+
   it("keeps the title within 180 characters after cleaning", () => {
     const long = { ...form, title: `${"x".repeat(170)} a@b.co` };
     assert.equal(data(newTask("t9", long, "hari-om", now, today)[0]).title.length, 180);
@@ -112,11 +119,11 @@ describe("acceptRequest", () => {
   });
 
   it("cleans the title and details, and cuts the title", () => {
-    const dirty = { ...item, title: `Ask @studio ${"x".repeat(200)}`, details: "See <https://example.com/p1|the message>, mail a@b.co" };
+    const dirty = { ...item, title: `Ask @studio ${"x".repeat(200)}`, details: "a < b and c > d, mail a@b.co" };
     const { title, note } = data(acceptRequest(dirty, "v1", "abhay", now, today)![0]);
     assert.ok(title.startsWith("Ask studio x"));
     assert.equal(title.length, 180);
-    assert.equal(note, "See the message (https://example.com/p1), mail (email removed)");
+    assert.equal(note, "a < b and c > d, mail (email removed)");
   });
 
   it("refuses a request with no date", () => {

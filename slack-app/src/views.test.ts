@@ -5,6 +5,7 @@ import {
   doneForm,
   formErrors,
   morningList,
+  noticeView,
   readForm,
   requestMessage,
   stuckForm,
@@ -247,6 +248,15 @@ describe("readForm", () => {
   });
 });
 
+describe("noticeView", () => {
+  it("shows one line and nothing to submit", () => {
+    const view: any = noticeView("Moved <away>");
+    assert.equal(view.blocks[0].text.text, "Moved <away>");
+    assert.equal(view.blocks[0].text.type, "plain_text");
+    assert.ok(!("submit" in view));
+  });
+});
+
 describe("formErrors", () => {
   const good = { title: "Sample", ownerId: "mayank", dueDate: today, brand: null, note: "" };
 
@@ -260,6 +270,10 @@ describe("formErrors", () => {
       owner: "Pick a person.",
       due: "Pick a date.",
     });
+  });
+
+  it("takes a title of typed brackets", () => {
+    assert.deepEqual(formErrors({ ...good, title: "<>" }, today), {});
   });
 
   it("refuses a past date", () => {

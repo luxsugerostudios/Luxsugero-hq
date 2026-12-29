@@ -1,0 +1,873 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import type { Config } from "./config.ts";
+import { handleSlack } from "./handlers.ts";
+import worker from "./index.ts";
+import { sendTask, type Deps } from "./send.ts";
+import { SlackError } from "./slack.ts";
+import { StoreDown, type Doc, type Write } from "./store.ts";
+
+const NOT_LINKED = "Ask Hari Om to add you to HQ in Slack.";
+const NOT_SAVED = "HQ did not answer, so this may not be saved. Press Create again. It will not make two.";
+const CHANGED = "This task changed in HQ. Try again.";
+const CLOSED = "This task is already closed.";
+const FOLDER = "https://drive.google.com/drive/folders/sample-folder-1";
+const PROOF = "https://example.com/work/banner";
+const DM = "D100";
+const TS = "1700000000.000100";
+
+const config: Config = {
+  signingSecret: "test-secret",
+  botToken: "test-token",
+  google: { client_email: "worker@example.com", private_key: "none", project_id: "demo" },
+  team: "T1",
+  people: {
+    UABHAY: { id: "abhay", name: "Abhay Sample" },
+    UHARI: { id: "hari-om", name: "Hari Om Sample" },
+    USHRI: { id: "shrishti", name: "Shrishti Sample" },
+    UMAY: { id: "mayank", name: "Mayank Sample" },
+    UMAY2: { id: "mayank", name: "Mayank Sample" },
+    UGAU: { id: "gaurav", name: "Gaurav Sample" },
+  },
+};
+
+/** Firestore in memory, with its rules for `mustExist`, `version` and all or nothing. */
+class FakeStore {
+  docs = new Map<string, Doc>();
+  commits: Write[][] = [];
+  reads = 0;
+  down = false;
+  hang = false;
+  /** Paths that cannot be read. */
+  broken = new Set<string>();
+  /** Runs once, just before the next commit, as another writer would. */
+  meanwhile: (() => void) | null = null;
+  private clock = 0;
+
+  put(path: string, data: object) {
+    this.docs.set(path, { data: structuredClone(data), version: `v${++this.clock}` });
+  }
+
+  patch(path: string, data: object) {
+    this.put(path, { ...this.docs.get(path)?.data, ...data });
+  }
+
+  data(path: string): any {
+    return this.docs.get(path)?.data;
+  }
+
+  paths(prefix: string): string[] {
+    return [...this.docs.keys()].filter((path) => path.startsWith(prefix));
+  }
+
+  private async answer() {
+    if (this.hang) await new Promise(() => {});
+    await Promise.resolve();
+    if (this.down) throw new StoreDown("down");
+  }
+
+  async get(path: string): Promise<Doc | null> {
+    this.reads++;
+    await this.answer();
+    if (this.broken.has(path)) throw new StoreDown("broken");
+    return structuredClone(this.docs.get(path) ?? null);
+  }
+
+  async query(collection: string): Promise<(Doc & { id: string })[]> {
+    this.reads++;
+    await this.answer();
+    return this.paths(`${collection}/`).map((path) => ({ id: path.split("/").pop()!, ...structuredClone(this.docs.get(path)!) }));
+  }
+
+  async commit(writes: Write[]): Promise<"ok" | "conflict"> {
+    await this.answer();
+    const meanwhile = this.meanwhile;
+    this.meanwhile = null;
+    meanwhile?.();
+    const stale = writes.some(({ path, mustExist, version }) => {
+      const doc = this.docs.get(path);
+      if (version !== undefined) return doc?.version !== version;
+      return mustExist !== undefined && mustExist !== Boolean(doc);
+    });
+    if (stale) return "conflict";
+    for (const write of writes) {
+      if ("set" in write) this.put(write.path, write.set);
+      else this.patch(write.path, write.patch);
+    }
+    this.commits.push(writes);
+    return "ok";
+  }
+}
+
+type Call = { method: string; body: any };
+
+function setup() {
+  const store = new FakeStore();
+  const calls: Call[] = [];
+  const waiting: Promise<unknown>[] = [];
+  const failing = new Set<string>();
+  const clock = { now: new Date("2026-12-29T04:00:00.000Z") }; // a Tuesday
+  const deps: Deps = {
+    config,
+    store,
+    now: () => clock.now,
+    later: (work) => void waiting.push(work),
+    slack: async (method, body: any) => {
+      calls.push({ method, body });
+      if (failing.has(method)) throw new SlackError("unreachable");
+      if (method === "chat.postMessage") return { ok: true, channel: `D-${body.channel}`, ts: `1800000000.00000${calls.length}` };
+      return { ok: true, view: { id: "V-opened" } };
+    },
+  };
+  return {
+    store,
+    calls,
+    failing,
+    clock,
+    deps,
+    /** Waits for everything given to `later`, including what that work adds. */
+    settle: async () => {
+      while (waiting.length) await waiting.shift();
+    },
+    called: (method: string) => calls.filter((call) => call.method === method).map((call) => call.body),
+  };
+}
+
+type Setup = ReturnType<typeof setup>;
+
+function signed(path: string, body: string, now: Date, secret = config.signingSecret) {
+  const timestamp = String(Math.floor(now.getTime() / 1000));
+  const digest = createHmac("sha256", secret).update(`v0:${timestamp}:${body}`).digest("hex");
+  const headers = { "x-slack-request-timestamp": timestamp, "x-slack-signature": `v0=${digest}` };
+  return new Request(`https://worker.example.com${path}`, { method: "POST", body, headers });
+}
+
+function command(t: Setup, text: string, fields: object = {}) {
+  const body = new URLSearchParams({ team_id: "T1", user_id: "UHARI", trigger_id: "trigger", command: "/task", text, ...fields });
+  return handleSlack(signed("/slack/command", body.toString(), t.clock.now), t.deps);
+}
+
+function interact(t: Setup, payload: object) {
+  const full = { team: { id: "T1", domain: "sample-team" }, trigger_id: "trigger", ...payload };
+  const body = new URLSearchParams({ payload: JSON.stringify(full) }).toString();
+  return handleSlack(signed("/slack/interact", body, t.clock.now), t.deps);
+}
+
+/** Presses a button on a message, and waits for the work behind it. */
+async function press(t: Setup, user: string, action: string, value: string, text = "New task from Hari: Sample banner") {
+  const payload = {
+    type: "block_actions",
+    user: { id: user },
+    channel: { id: DM },
+    message: { ts: TS, text },
+    actions: [{ action_id: action, value }],
+  };
+  const response = await interact(t, payload);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "");
+  await t.settle();
+}
+
+function shortcut(t: Setup, fields: object = {}) {
+  return interact(t, {
+    type: "message_action",
+    callback_id: "make_task",
+    user: { id: "UHARI" },
+    channel: { id: "C100" },
+    message: { ts: TS, text: "\nBook the stall &amp; van\nAsk <@USHRI>" },
+    ...fields,
+  });
+}
+
+type Typed = { title?: string; owner?: string; due?: string; brand?: string; note?: string };
+
+const full: Typed = { title: "Sample banner", owner: "mayank", due: "2027-01-01", brand: "skybox", note: "Blue one" };
+
+function submit(t: Setup, user: string, callback: string, values: object, meta = "", id = "V1") {
+  const view = { id, callback_id: callback, private_metadata: meta, state: { values } };
+  return interact(t, { type: "view_submission", user: { id: user }, view });
+}
+
+function create(t: Setup, user: string, typed: Typed = full, id = "V1") {
+  const values = {
+    title: { value: { value: typed.title ?? null } },
+    owner: { value: { selected_option: typed.owner ? { value: typed.owner } : null } },
+    due: { value: { selected_date: typed.due ?? null } },
+    brand: { value: { selected_option: typed.brand ? { value: typed.brand } : null } },
+    note: { value: { value: typed.note ?? null } },
+  };
+  return submit(t, user, "task_create", values, "", id);
+}
+
+const META = JSON.stringify({ id: "t1", channel: DM, ts: TS });
+const done = (t: Setup, user: string, link: string, meta = META) =>
+  submit(t, user, "task_done", { link: { value: { value: link } } }, meta);
+const stuck = (t: Setup, user: string, line: string) =>
+  submit(t, user, "task_stuck", { line: { value: { value: line } } }, META);
+
+const CLEAR = { response_action: "clear" };
+const errors = (fields: object) => ({ response_action: "errors", errors: fields });
+
+const task = (fields: object = {}) => ({
+  id: "t1", title: "Sample banner", ownerId: "mayank", givenDate: "2026-12-28", dueDate: "2027-01-01",
+  status: "open", lane: "todo", closedAt: null, longTerm: false, flagAfterDays: null, note: "", brand: "skybox",
+  inboxId: null, startedAt: null, doneBy: null, doneByKind: null, proofId: null, proofCheck: null, checker: null,
+  via: "slack", dropped: false, createdAt: "2026-12-28T04:00:00.000Z", updatedAt: "2026-12-28T04:00:00.000Z",
+  ...fields,
+});
+
+/** A task that Shrishti gave to Mayank, already sent to him. */
+function given(t: Setup, fields: object = {}) {
+  t.store.put("tasks/t1", task(fields));
+  t.store.put("tasks/t1/history/t1-created", { personId: "shrishti", action: "created", summary: "Gave", at: "" });
+  t.store.put("slackTasks/t1", { ownerId: "mayank", giverName: "Shrishti Sample", claimedAt: "", channel: DM, ts: TS });
+}
+
+const block = (view: any, id: string) => view.blocks.find((item: any) => item.block_id === id)?.element;
+const buttons = (message: any): string[] =>
+  message.blocks.flatMap((item: any) => (item.type === "actions" ? item.elements.map((button: any) => button.text.text) : []));
+
+const logged: string[] = [];
+beforeEach(() => {
+  logged.length = 0;
+  mock.method(console, "error", (...parts: unknown[]) => void logged.push(parts.join(" ")));
+});
+afterEach(() => mock.restoreAll());
+
+describe("who may ask", () => {
+  it("refuses a bad signature", async () => {
+    const t = setup();
+    const response = await handleSlack(signed("/slack/command", "team_id=T1&user_id=UHARI", t.clock.now, "wrong"), t.deps);
+    assert.equal(response.status, 401);
+    assert.equal(t.calls.length, 0);
+  });
+
+  it("refuses unreadable input", async () => {
+    const t = setup();
+    for (const [path, body] of [
+      ["/slack/command", "nothing"],
+      ["/slack/interact", "nothing"],
+      ["/slack/interact", "payload=%7Bbroken"],
+      ["/slack/interact", "payload=null"],
+      ["/slack/interact", "payload=%7B%7D"],
+    ]) {
+      assert.equal((await handleSlack(signed(path, body, t.clock.now), t.deps)).status, 400, body);
+    }
+  });
+
+  it("answers another workspace with the text only", async () => {
+    const t = setup();
+    const answers = [
+      await command(t, "do this", { team_id: "T2" }),
+      await shortcut(t, { team: { id: "T2", domain: "other" } }),
+    ];
+    for (const answer of answers) assert.equal(((await answer.json()) as any).text, NOT_LINKED);
+    await t.settle();
+    assert.equal(t.calls.length + t.store.reads + t.store.commits.length, 0);
+  });
+
+  it("tells an unlinked person, privately", async () => {
+    const t = setup();
+    const answer = await command(t, "do this", { user_id: "UNEW" });
+    assert.deepEqual(await answer.json(), { response_type: "ephemeral", text: NOT_LINKED });
+    assert.equal(t.calls.length, 0);
+
+    given(t);
+    await shortcut(t, { user: { id: "UNEW" } });
+    await press(t, "UNEW", "task_start", "t1");
+    await create(t, "UNEW");
+    await t.settle();
+    assert.deepEqual(t.calls, Array(3).fill({ method: "chat.postMessage", body: { channel: "UNEW", text: NOT_LINKED } }));
+    assert.equal(t.store.commits.length, 0);
+  });
+});
+
+describe("opening the form", () => {
+  it("fills in person, date and brand from the command", async () => {
+    const t = setup();
+    const response = await command(t, "Shrishti: ads live Friday #skybox");
+    assert.equal(await response.text(), "");
+    const [{ trigger_id, view }] = t.called("views.open");
+    assert.equal(trigger_id, "trigger");
+    assert.equal(block(view, "title").initial_value, "ads live");
+    assert.equal(block(view, "owner").initial_option.value, "shrishti");
+    assert.equal(block(view, "due").initial_date, "2027-01-01");
+    assert.equal(block(view, "brand").initial_option.value, "skybox");
+    assert.equal(t.store.reads, 0);
+  });
+
+  it("opens blank for an empty command", async () => {
+    const t = setup();
+    await command(t, "");
+    const [{ view }] = t.called("views.open");
+    assert.ok(!("initial_value" in block(view, "title")));
+    assert.ok(!("initial_option" in block(view, "owner")));
+  });
+
+  it("says so when Slack does not open the form", async () => {
+    const t = setup();
+    t.failing.add("views.open");
+    const response = await command(t, "secret plan");
+    assert.equal(((await response.json()) as any).text, "The form did not open. Try again.");
+    assert.deepEqual(logged, ["open form: SlackError"]);
+  });
+
+  it("makes a task from a message, with a link back", async () => {
+    const t = setup();
+    assert.equal(await (await shortcut(t)).text(), "");
+    await t.settle();
+    const [{ view }] = t.called("views.open");
+    assert.equal(block(view, "title").initial_value, "Book the stall & van");
+    assert.equal(
+      block(view, "note").initial_value,
+      "Book the stall & van\nAsk Shrishti Sample\n\nhttps://sample-team.slack.com/archives/C100/p1700000000000100",
+    );
+    assert.equal(t.store.reads, 0);
+  });
+
+  it("keeps the whole link when the message is long", async () => {
+    const t = setup();
+    await shortcut(t, { message: { ts: TS, text: "word ".repeat(1000) } });
+    await t.settle();
+    const note = block(t.called("views.open")[0].view, "note").initial_value;
+    assert.ok(note.length <= 2000 && note.length > 1900);
+    assert.ok(note.endsWith("\n\nhttps://sample-team.slack.com/archives/C100/p1700000000000100"));
+  });
+
+  it("leaves the link out when any part looks wrong", async () => {
+    const t = setup();
+    const odd = [
+      { team: { id: "T1", domain: "evil.example.com/x?" } },
+      { team: { id: "T1" } },
+      { channel: { id: "C1/../x" } },
+      { message: { ts: "soon", text: "Plain" } },
+    ];
+    for (const fields of odd) await shortcut(t, { message: { ts: TS, text: "Plain" }, ...fields });
+    await t.settle();
+    const notes = t.called("views.open").map(({ view }) => block(view, "note").initial_value);
+    assert.deepEqual(notes, Array(4).fill("Plain"));
+  });
+});
+
+describe("Create", () => {
+  it("names each missing or wrong field and saves nothing", async () => {
+    const t = setup();
+    const answer = async (typed: Typed) => (await create(t, "UHARI", typed)).json();
+    assert.deepEqual(await answer({}), errors({ title: "Add a title.", owner: "Pick a person.", due: "Pick a date." }));
+    assert.deepEqual(await answer({ ...full, due: "2026-12-28" }), errors({ due: "Pick today or a later date." }));
+    assert.deepEqual(await answer({ ...full, owner: "stranger" }), errors({ owner: "Pick someone from the list." }));
+    assert.equal(t.store.commits.length, 0);
+  });
+
+  it("saves the task, closes the form and messages the person once", async () => {
+    const t = setup();
+    assert.deepEqual(await (await create(t, "UHARI")).json(), CLEAR);
+    await t.settle();
+    const saved = t.store.data("tasks/slack-V1");
+    assert.equal(saved.title, "Sample banner");
+    assert.equal(saved.ownerId, "mayank");
+    assert.equal(saved.givenDate, "2026-12-29");
+    const [message, ...rest] = t.called("chat.postMessage");
+    assert.equal(rest.length, 0);
+    assert.equal(message.channel, "UMAY");
+    assert.equal(message.text, "New task from Hari: Sample banner");
+    assert.deepEqual(buttons(message), ["Start", "Done", "I'm stuck"]);
+    assert.deepEqual(t.store.data("slackTasks/slack-V1"), {
+      ownerId: "mayank", giverName: "Hari Om Sample", claimedAt: "2026-12-29T04:00:00.000Z", channel: "D-UMAY", ts: "1800000000.000001",
+    });
+  });
+
+  it("keeps what was typed, apart from emails and @", async () => {
+    const t = setup();
+    await create(t, "UHARI", { ...full, title: "Check a < b and c > d", note: "ask @studio or a@b.co" });
+    const { title, note } = t.store.data("tasks/slack-V1");
+    assert.equal(title, "Check a < b and c > d");
+    assert.equal(note, "ask studio or (email removed)");
+  });
+
+  it("writes once and sends once when submitted again", async () => {
+    const t = setup();
+    await create(t, "UHARI");
+    await t.settle();
+    assert.deepEqual(await (await create(t, "UHARI")).json(), CLEAR);
+    await t.settle();
+    assert.equal(t.store.paths("tasks/slack-V1/history").length, 1);
+    assert.equal(t.called("chat.postMessage").length, 1);
+  });
+
+  it("writes once and sends once when two submits race", async () => {
+    const t = setup();
+    const answers = await Promise.all([create(t, "UHARI"), create(t, "UHARI")]);
+    for (const answer of answers) assert.deepEqual(await answer.json(), CLEAR);
+    await t.settle();
+    assert.equal(t.store.commits.filter(([write]) => write.path === "tasks/slack-V1").length, 1);
+    assert.equal(t.called("chat.postMessage").length, 1);
+    assert.deepEqual(logged, []);
+  });
+
+  it("keeps the form open when HQ is down", async () => {
+    const t = setup();
+    t.store.down = true;
+    assert.deepEqual(await (await create(t, "UHARI")).json(), errors({ title: NOT_SAVED }));
+    t.store.down = false;
+    assert.deepEqual(await (await create(t, "UHARI")).json(), CLEAR);
+  });
+
+  it("does not call a conflict saved when nothing was saved", async () => {
+    const t = setup();
+    t.store.commit = async () => "conflict";
+    assert.deepEqual(await (await create(t, "UHARI")).json(), errors({ title: NOT_SAVED }));
+    await t.settle();
+    assert.equal(t.calls.length, 0);
+  });
+
+  it("gives up after 2.5 seconds, before Slack does", async (context) => {
+    const t = setup();
+    t.store.hang = true;
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    let answered = false;
+    const answer = create(t, "UHARI").finally(() => (answered = true));
+    // The signature check runs outside this thread, so wait for the form to reach the store.
+    const wait = () => new Promise((resolve) => setImmediate(resolve));
+    for (let turn = 0; turn < 50; turn++) await wait();
+    context.mock.timers.tick(2499);
+    await wait();
+    assert.equal(answered, false);
+    context.mock.timers.tick(1);
+    assert.deepEqual(await (await answer).json(), errors({ title: NOT_SAVED }));
+    assert.equal(t.calls.length, 0);
+  });
+});
+
+describe("sendTask", () => {
+  const claimed = (fields: object) =>
+    ({ ownerId: "mayank", giverName: "Hari Om Sample", claimedAt: "2026-12-29T03:59:00.000Z", channel: null, ts: null, ...fields });
+
+  it("sends again after a failed send", async () => {
+    const t = setup();
+    t.failing.add("chat.postMessage");
+    await assert.rejects(sendTask(t.deps, task() as any, "Hari Om Sample"), SlackError);
+    t.failing.clear();
+    await sendTask(t.deps, task() as any, "Hari Om Sample");
+    assert.equal(t.called("chat.postMessage").length, 2);
+    assert.equal(t.store.data("slackTasks/t1").channel, "D-UMAY");
+  });
+
+  it("leaves a fresh claim alone and retakes one over five minutes old", async () => {
+    const t = setup();
+    t.store.put("slackTasks/t1", claimed({ claimedAt: "2026-12-29T03:55:00.000Z" }));
+    await sendTask(t.deps, task() as any, "Hari Om Sample");
+    assert.equal(t.calls.length, 0);
+    t.clock.now = new Date("2026-12-29T04:00:01.000Z");
+    await sendTask(t.deps, task() as any, "Hari Om Sample");
+    assert.equal(t.called("chat.postMessage").length, 1);
+  });
+
+  it("sends to a new owner, but never twice to the same one", async () => {
+    const t = setup();
+    t.store.put("slackTasks/t1", claimed({ claimedAt: "2026-12-01T00:00:00.000Z", channel: DM, ts: TS }));
+    await sendTask(t.deps, task() as any, "Hari Om Sample");
+    assert.equal(t.calls.length, 0);
+    await sendTask(t.deps, task({ ownerId: "gaurav" }) as any, "Hari Om Sample");
+    assert.deepEqual(t.called("chat.postMessage").map((body) => body.channel), ["UGAU"]);
+    assert.equal(t.store.data("slackTasks/t1").ownerId, "gaurav");
+  });
+
+  it("sends once when two runs retake the same claim", async () => {
+    const t = setup();
+    t.store.put("slackTasks/t1", claimed({ claimedAt: "2026-12-01T00:00:00.000Z" }));
+    await Promise.all([1, 2].map(() => sendTask(t.deps, task() as any, "Hari Om Sample")));
+    assert.equal(t.called("chat.postMessage").length, 1);
+  });
+
+  it("does nothing for an owner who is not in Slack", async () => {
+    const t = setup();
+    await sendTask(t.deps, task({ ownerId: "unassigned" }) as any, "Hari Om Sample");
+    assert.equal(t.calls.length + t.store.commits.length, 0);
+  });
+});
+
+describe("requests", () => {
+  const ACCEPTED = "This request was already accepted.";
+
+  /** Mayank asks Gaurav. */
+  async function asked() {
+    const t = setup();
+    assert.deepEqual(await (await create(t, "UMAY", { ...full, owner: "gaurav" })).json(), CLEAR);
+    await t.settle();
+    return t;
+  }
+
+  it("asks the person instead of giving the task", async () => {
+    const t = await asked();
+    assert.equal(t.store.paths("tasks/").length, 0);
+    assert.equal(t.store.data("inbox/slack-V1").status, "new");
+    const [message] = t.called("chat.postMessage");
+    assert.equal(message.channel, "UGAU");
+    assert.deepEqual(buttons(message), ["Accept"]);
+    assert.equal(t.store.data("slackTasks/request-slack-V1").channel, "D-UGAU");
+  });
+
+  it("saves a task for yourself straight away", async () => {
+    const t = setup();
+    await create(t, "UMAY");
+    assert.equal(t.store.data("tasks/slack-V1").ownerId, "mayank");
+  });
+
+  it("becomes one task when accepted twice", async () => {
+    const t = await asked();
+    await press(t, "UGAU", "request_accept", "slack-V1");
+    const id = "slack-accept-slack-V1";
+    assert.equal(t.store.data(`tasks/${id}`).ownerId, "gaurav");
+    const [update] = t.called("chat.update");
+    assert.equal(update.channel, DM);
+    assert.equal(update.ts, TS);
+    assert.equal(update.text, "You accepted a task from Mayank: Sample banner");
+    assert.deepEqual(buttons(update), ["Start", "Done", "I'm stuck"]);
+
+    await press(t, "UGAU", "request_accept", "slack-V1");
+    assert.deepEqual(t.called("chat.postMessage").at(-1), { channel: "UGAU", text: ACCEPTED });
+    assert.equal(t.store.paths(`tasks/${id}/history`).length, 1);
+  });
+
+  it("records the message, so the timer does not send the task again", async () => {
+    const t = await asked();
+    await press(t, "UGAU", "request_accept", "slack-V1");
+    const id = "slack-accept-slack-V1";
+    const { channel, ts, ownerId, giverName } = t.store.data(`slackTasks/${id}`);
+    assert.deepEqual({ channel, ts, ownerId, giverName }, { channel: DM, ts: TS, ownerId: "gaurav", giverName: "Mayank Sample" });
+    const before = t.calls.length;
+    await sendTask(t.deps, t.store.data(`tasks/${id}`), "Mayank Sample");
+    assert.equal(t.calls.length, before);
+  });
+
+  it("says so when it was accepted in HQ, even at the last moment", async () => {
+    const t = await asked();
+    t.store.meanwhile = () => t.store.patch("inbox/slack-V1", { status: "picked_up", taskId: "t7" });
+    await press(t, "UGAU", "request_accept", "slack-V1");
+    assert.equal(t.called("chat.postMessage").at(-1).text, ACCEPTED);
+    assert.equal(t.store.paths("tasks/").length, 0);
+  });
+
+  it("changes nothing when it was passed on, or has no date", async () => {
+    const t = await asked();
+    const commits = t.store.commits.length;
+    t.store.patch("inbox/slack-V1", { assignees: ["shrishti"] });
+    await press(t, "UGAU", "request_accept", "slack-V1");
+    assert.equal(t.called("chat.postMessage").at(-1).text, "This task is now with Shrishti Sample.");
+    t.store.patch("inbox/slack-V1", { assignees: ["gaurav"], dueDate: null });
+    await press(t, "UGAU", "request_accept", "slack-V1");
+    assert.equal(t.called("chat.postMessage").at(-1).text, "This request has no due date. Add one in HQ first.");
+    assert.equal(t.store.commits.length, commits);
+  });
+});
+
+describe("Start", () => {
+  it("moves the task to Doing and updates the message", async () => {
+    const t = setup();
+    given(t);
+    await press(t, "UMAY", "task_start", "t1");
+    assert.equal(t.store.data("tasks/t1").lane, "doing");
+    const [update] = t.called("chat.update");
+    assert.deepEqual([update.channel, update.ts], [DM, TS]);
+    assert.equal(update.text, "New task from Shrishti: Sample banner");
+    assert.deepEqual(buttons(update), ["Done", "I'm stuck"]);
+  });
+
+  it("writes nothing when already doing, but updates the message", async () => {
+    const t = setup();
+    given(t, { lane: "doing" });
+    await press(t, "UMAY", "task_start", "t1");
+    assert.equal(t.store.commits.length, 0);
+    assert.deepEqual(buttons(t.called("chat.update")[0]), ["Done", "I'm stuck"]);
+  });
+
+  it("lets an assigner act on someone else's task", async () => {
+    const t = setup();
+    given(t);
+    await press(t, "UABHAY", "task_start", "t1");
+    assert.equal(t.store.data("tasks/t1").lane, "doing");
+  });
+
+  const refused: [string, object | null, string][] = [
+    ["reassigned", { ownerId: "gaurav" }, "This task is now with Gaurav Sample."],
+    ["given to someone not in Slack", { ownerId: "someone-else" }, "This task is now with someone else."],
+    ["done", { status: "done", lane: "done" }, CLOSED],
+    ["dropped", { status: "done", lane: "done", dropped: true }, CLOSED],
+    ["gone", null, CLOSED],
+  ];
+  for (const [name, fields, text] of refused) {
+    it(`changes nothing when the task was ${name}`, async () => {
+      const t = setup();
+      if (fields) given(t, fields);
+      await press(t, "UMAY", "task_start", "t1");
+      assert.deepEqual(t.calls, [{ method: "chat.postMessage", body: { channel: "UMAY", text } }]);
+      assert.equal(t.store.commits.length, 0);
+    });
+  }
+
+  it("reads again when the task changed meanwhile", async () => {
+    const t = setup();
+    given(t);
+    t.store.meanwhile = () => t.store.patch("tasks/t1", { title: "New name" });
+    await press(t, "UMAY", "task_start", "t1");
+    assert.equal(t.store.data("tasks/t1").lane, "doing");
+    assert.equal(t.called("chat.update")[0].text, "New task from Shrishti: New name");
+  });
+
+  it("gives up after a second conflict", async () => {
+    const t = setup();
+    given(t);
+    let tries = 0;
+    t.store.commit = async () => (tries++, "conflict");
+    await press(t, "UMAY", "task_start", "t1");
+    assert.equal(tries, 2);
+    assert.deepEqual(t.calls, [{ method: "chat.postMessage", body: { channel: "UMAY", text: CHANGED } }]);
+  });
+
+  it("says when HQ did not answer", async () => {
+    const t = setup();
+    t.store.down = true;
+    await press(t, "UMAY", "task_start", "t1");
+    assert.equal(t.called("chat.postMessage")[0].text, "HQ did not answer. Try again in a minute.");
+  });
+
+  it("logs only a label and the kind of error", async () => {
+    const t = setup();
+    given(t);
+    t.failing.add("chat.update");
+    await press(t, "UMAY", "task_start", "t1");
+    assert.deepEqual(logged, ["task_start: SlackError"]);
+  });
+
+  it("ignores a button it does not know", async () => {
+    const t = setup();
+    await press(t, "UMAY", "other", "t1");
+    await press(t, "UMAY", "task_start", "../inbox/x");
+    assert.equal(t.calls.length + t.store.reads, 0);
+  });
+});
+
+describe("Done", () => {
+  it("opens the form before reading HQ, then adds the folder", async () => {
+    const t = setup();
+    given(t);
+    t.store.put("config/proofFolders", { folders: { skybox: { mayank: FOLDER } } });
+    const slack = t.deps.slack;
+    t.deps.slack = (method, body) => {
+      if (method === "views.open") assert.equal(t.store.reads, 0);
+      return slack(method, body);
+    };
+    await press(t, "UMAY", "task_done", "t1", "New task from Shrishti: Ads &amp; photos: final");
+    const [{ view }] = t.called("views.open");
+    assert.equal(view.blocks[0].text.text, "Ads & photos: final");
+    assert.deepEqual(JSON.parse(view.private_metadata), { id: "t1", channel: DM, ts: TS });
+    const [update] = t.called("views.update");
+    assert.equal(update.view_id, "V-opened");
+    assert.ok(JSON.stringify(update.view).includes(FOLDER));
+    assert.equal(update.view.private_metadata, view.private_metadata);
+  });
+
+  it("uses a neutral heading when the message has no title", async () => {
+    const t = setup();
+    given(t);
+    await press(t, "UMAY", "task_done", "t1", "");
+    assert.equal(t.called("views.open")[0].view.blocks[0].text.text, "Your task");
+  });
+
+  it("leaves the form as it is when the folder is missing or cannot be read", async () => {
+    const t = setup();
+    given(t);
+    await press(t, "UMAY", "task_done", "t1");
+    t.store.broken.add("config/proofFolders");
+    await press(t, "UMAY", "task_done", "t1");
+    assert.deepEqual(t.calls.map((call) => call.method), ["views.open", "views.open"]);
+  });
+
+  it("turns the form into a notice when the task is closed or reassigned", async () => {
+    const t = setup();
+    for (const [fields, text] of [
+      [{ status: "done" }, CLOSED],
+      [{ ownerId: "gaurav" }, "This task is now with Gaurav Sample."],
+    ] as const) {
+      given(t, fields);
+      for (const action of ["task_done", "task_stuck"]) {
+        await press(t, "UMAY", action, "t1");
+        const { view } = t.called("views.update").at(-1);
+        assert.equal(view.blocks[0].text.text, text);
+        assert.ok(!("submit" in view));
+      }
+    }
+    assert.equal(t.called("views.update").length, 4);
+    assert.equal(t.store.commits.length, 0);
+  });
+
+  it("saves the proof, closes the task and updates the message", async () => {
+    const t = setup();
+    given(t);
+    assert.deepEqual(await (await done(t, "UMAY", PROOF)).json(), CLEAR);
+    await t.settle();
+    const saved = t.store.data("tasks/t1");
+    assert.deepEqual([saved.status, saved.proofId, saved.checker], ["done", "slack-V1", "shrishti"]);
+    assert.equal(t.store.data("attachments/slack-V1").url, PROOF);
+    const [update] = t.called("chat.update");
+    assert.deepEqual([update.channel, update.ts], [DM, TS]);
+    assert.deepEqual(buttons(update), []);
+    assert.ok(JSON.stringify(update.blocks).includes("This task is done."));
+  });
+
+  it("refuses a bad link", async () => {
+    const t = setup();
+    given(t);
+    for (const link of ["finished", "http://example.com/a"]) {
+      assert.deepEqual(await (await done(t, "UMAY", link)).json(), errors({ link: "Paste a full https link to the finished work." }));
+    }
+    assert.equal(t.store.commits.length, 0);
+  });
+
+  it("checks again on submit", async () => {
+    const t = setup();
+    given(t, { ownerId: "gaurav" });
+    assert.deepEqual(await (await done(t, "UMAY", PROOF)).json(), errors({ link: "This task is now with Gaurav Sample." }));
+    given(t, { status: "done", proofId: "other" });
+    assert.deepEqual(await (await done(t, "UMAY", PROOF)).json(), errors({ link: CLOSED }));
+    assert.equal(t.store.commits.length, 0);
+  });
+
+  it("succeeds once when submitted again, or twice at once", async () => {
+    const t = setup();
+    given(t);
+    const answers = await Promise.all([done(t, "UMAY", PROOF), done(t, "UMAY", PROOF)]);
+    answers.push(await done(t, "UMAY", PROOF));
+    for (const answer of answers) assert.deepEqual(await answer.json(), CLEAR);
+    assert.equal(t.store.commits.length, 1);
+  });
+
+  it("says when the task changed meanwhile", async () => {
+    const t = setup();
+    given(t);
+    t.store.meanwhile = () => t.store.patch("tasks/t1", { title: "New name" });
+    assert.deepEqual(await (await done(t, "UMAY", PROOF)).json(), errors({ link: CHANGED }));
+    assert.equal(t.store.data("attachments/slack-V1"), undefined);
+  });
+
+  it("keeps the form open when HQ is down", async () => {
+    const t = setup();
+    given(t);
+    t.store.down = true;
+    const text = "HQ did not answer, so this may not be saved. Press Mark done again.";
+    assert.deepEqual(await (await done(t, "UMAY", PROOF)).json(), errors({ link: text }));
+  });
+
+  it("refuses a form that does not say which task it is for", async () => {
+    const t = setup();
+    for (const meta of ["", "{}", JSON.stringify({ id: "a/b", channel: DM, ts: TS })]) {
+      assert.deepEqual(await (await done(t, "UMAY", PROOF, meta)).json(), errors({ link: "Close this form and press the button again." }));
+    }
+    assert.equal(t.store.reads, 0);
+  });
+});
+
+describe("I'm stuck", () => {
+  it("opens its form with the task named", async () => {
+    const t = setup();
+    given(t);
+    await press(t, "UMAY", "task_stuck", "t1");
+    const [{ view }] = t.called("views.open");
+    assert.equal(view.callback_id, "task_stuck");
+    assert.equal(view.blocks[0].text.text, "Sample banner");
+    assert.equal(t.called("views.update").length, 0);
+  });
+
+  it("tells whoever gave the task, logs it and leaves the task alone", async () => {
+    const t = setup();
+    given(t, { title: "Ads & <photos>" });
+    assert.deepEqual(await (await stuck(t, "UMAY", "need x < y from @studio")).json(), CLEAR);
+    await t.settle();
+    assert.deepEqual(t.calls, [{
+      method: "chat.postMessage",
+      body: { channel: "USHRI", text: "Mayank Sample is stuck on Ads &amp; &lt;photos&gt;: need x &lt; y from studio" },
+    }]);
+    assert.deepEqual(t.store.data("tasks/t1"), task({ title: "Ads & <photos>" }));
+    const events = t.store.paths("tasks/t1/history/").map((path) => t.store.data(path).summary);
+    assert.deepEqual(events, ["Gave", "Stuck: need x < y from studio"]);
+  });
+
+  const receivers: [string, string | null, string, string][] = [
+    ["Abhay when he signed as founder", "founder", "UMAY", "UABHAY"],
+    ["Hari Om when the giver is unknown", null, "UMAY", "UHARI"],
+    ["Hari Om when the giver is not in Slack", "admin", "UMAY", "UHARI"],
+    ["Hari Om when they gave it to themselves", "mayank", "UMAY", "UHARI"],
+    ["Abhay when Hari Om is stuck on his own task", "hari-om", "UHARI", "UABHAY"],
+  ];
+  for (const [name, giver, user, receiver] of receivers) {
+    it(`tells ${name}`, async () => {
+      const t = setup();
+      given(t);
+      if (giver) t.store.patch("tasks/t1/history/t1-created", { personId: giver });
+      else t.store.docs.delete("tasks/t1/history/t1-created");
+      await stuck(t, user, "no photos");
+      await t.settle();
+      assert.deepEqual(t.called("chat.postMessage").map((body) => body.channel), [receiver]);
+    });
+  }
+
+  it("does not say it was sent when nothing was logged", async () => {
+    const t = setup();
+    given(t);
+    t.store.commit = async () => "conflict";
+    const answer: any = await (await stuck(t, "UMAY", "no photos")).json();
+    assert.equal(answer.response_action, "errors");
+    await t.settle();
+    assert.equal(t.calls.length, 0);
+  });
+
+  it("needs a line, an open task and the right person", async () => {
+    const t = setup();
+    given(t);
+    assert.deepEqual(await (await stuck(t, "UMAY", " @ ")).json(), errors({ line: "Say what is stopping you." }));
+    assert.deepEqual(await (await stuck(t, "UGAU", "no photos")).json(), errors({ line: "This task is now with Mayank Sample." }));
+    given(t, { status: "done" });
+    assert.deepEqual(await (await stuck(t, "UMAY", "no photos")).json(), errors({ line: CLOSED }));
+    t.store.down = true;
+    const text = "HQ did not answer, so this may not be saved. Press Send again.";
+    assert.deepEqual(await (await stuck(t, "UMAY", "no photos")).json(), errors({ line: text }));
+    await t.settle();
+    assert.equal(t.calls.length + t.store.commits.length, 0);
+  });
+});
+
+describe("the Worker", () => {
+  const context = { waitUntil: () => {} };
+  const env = {
+    SLACK_SIGNING_SECRET: "test-secret",
+    SLACK_BOT_TOKEN: "test-token",
+    GOOGLE_KEY: JSON.stringify(config.google),
+    SLACK_TEAM: JSON.stringify({ team: config.team, people: config.people }),
+  };
+  const get = (path: string) => new Request(`https://worker.example.com${path}`);
+  const post = (path: string) => new Request(`https://worker.example.com${path}`, { method: "POST", body: "x" });
+
+  it("reports the names of missing secrets, never their values", async () => {
+    assert.deepEqual(await (await worker.fetch(get("/health"), env, context)).json(), { ok: true, missing: [] });
+    const answer = await worker.fetch(get("/health"), { ...env, GOOGLE_KEY: "broken-key-text" }, context);
+    assert.deepEqual(await answer.json(), { ok: false, missing: ["GOOGLE_KEY"] });
+  });
+
+  it("answers 503 to Slack while a secret is missing", async () => {
+    for (const path of ["/slack/command", "/slack/interact"]) {
+      assert.equal((await worker.fetch(post(path), { ...env, SLACK_TEAM: undefined }, context)).status, 503);
+    }
+  });
+
+  it("checks the signature once it is set up", async () => {
+    assert.equal((await worker.fetch(post("/slack/command"), env, context)).status, 401);
+  });
+
+  it("knows no other path", async () => {
+    for (const request of [get("/"), get("/slack/command"), post("/slack/other"), post("/health")]) {
+      assert.equal((await worker.fetch(request, env, context)).status, 404);
+    }
+  });
+});

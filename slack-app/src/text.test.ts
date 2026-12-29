@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { cleanText, draftFrom } from "./text.ts";
+import { cleanText, cleanTyped, draftFrom } from "./text.ts";
 
 const people = { U1: { id: "hari-om", name: "Hari Om Mishra" }, U2: { id: "shrishti", name: "Shrishti" } };
 const today = "2026-12-29"; // a Tuesday
@@ -23,6 +23,12 @@ describe("draftFrom", () => {
 
   it("reads punctuation after a leading mention as part of the address", () => {
     assert.equal(draftFrom("<@U1>: check the invoice", today, people).title, "check the invoice");
+  });
+
+  it("finds the named person when the text runs over several lines", () => {
+    const draft = draftFrom("Shrishti: do this\nand that", today, people);
+    assert.equal(draft.ownerId, "shrishti");
+    assert.equal(draft.title, "do this and that");
   });
 
   it("knows a person by the leading words of their name", () => {
@@ -48,6 +54,20 @@ describe("draftFrom", () => {
   it("does not cut an emoji in half", () => {
     assert.equal(draftFrom(`${"x".repeat(179)}😀`, today, people).title, "x".repeat(179));
   });
+});
+
+describe("cleanTyped", () => {
+  const cases: [string, string][] = [
+    [" a < b and c > d ", "a < b and c > d"],
+    ["type &lt; as is", "type &lt; as is"],
+    ["mail a@b.co or @studio", "mail (email removed) or studio"],
+    ["read https://a.co/@me/post", "read https://a.co/%40me/post"],
+    ["@", ""],
+  ];
+
+  for (const [raw, clean] of cases) {
+    it(`cleans ${raw}`, () => assert.equal(cleanTyped(raw), clean));
+  }
 });
 
 describe("cleanText", () => {

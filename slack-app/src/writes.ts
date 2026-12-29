@@ -4,7 +4,7 @@ import { BUCKET_IDS } from "../../src/lib/orbit.ts";
 import { checkerFor, personOf } from "../../src/lib/proof.ts";
 import type { BrandId, InboxItem, Task, TaskHistory } from "../../src/lib/types.ts";
 import type { Write } from "./store.ts";
-import { cleanText, cutText, cutTitle } from "./text.ts";
+import { cleanTyped, cutText, cutTitle } from "./text.ts";
 
 export type Form = { title: string; ownerId: string; dueDate: string; brand: BrandId | null; note: string };
 
@@ -21,9 +21,6 @@ export function canAssign(actorId: string, ownerId: string): boolean {
   const person = personOf(actorId);
   return ASSIGNERS.has(person) || person === ownerId;
 }
-
-/** Text typed in Slack, made safe for HQ. */
-const clean = (text: string) => cleanText(text, {});
 
 function historyWrite(taskId: string, eventId: string, actorId: string, action: string, summary: string, at: string): Write {
   return { path: `tasks/${taskId}/history/${eventId}`, set: { personId: actorOf(actorId), action, summary, at } };
@@ -61,8 +58,8 @@ function openTask(fields: NewTask, now: string, today: string): Write {
 
 export function newTask(id: string, form: Form, actorId: string, now: string, today: string): Write[] {
   const { ownerId, dueDate, brand } = form;
-  const title = cutTitle(clean(form.title));
-  const task = { id, title, ownerId, dueDate, brand, note: clean(form.note), inboxId: null };
+  const title = cutTitle(cleanTyped(form.title));
+  const task = { id, title, ownerId, dueDate, brand, note: cleanTyped(form.note), inboxId: null };
   return [
     openTask(task, now, today),
     historyWrite(id, `${id}-created`, actorId, "created", "Gave the task in Slack", now),
@@ -71,8 +68,8 @@ export function newTask(id: string, form: Form, actorId: string, now: string, to
 
 export function newRequest(id: string, form: Form, actorId: string, now: string): Write[] {
   const request = {
-    title: cutTitle(clean(form.title)),
-    details: clean(form.note),
+    title: cutTitle(cleanTyped(form.title)),
+    details: cleanTyped(form.note),
     raisedBy: actorOf(actorId),
     assignees: [form.ownerId],
     dueDate: form.dueDate,
@@ -95,9 +92,9 @@ export function acceptRequest(item: InboxItem, version: string, personId: string
   const { dueDate, brand } = item;
   if (!dueDate) return null;
   const id = `slack-accept-${item.id}`;
-  const title = cutTitle(clean(item.title));
+  const title = cutTitle(cleanTyped(item.title));
   // The details can hold the link back to the Slack message.
-  const task = { id, title, ownerId: personId, dueDate, brand, note: clean(item.details), inboxId: item.id };
+  const task = { id, title, ownerId: personId, dueDate, brand, note: cleanTyped(item.details), inboxId: item.id };
   return [
     openTask(task, now, today),
     { path: `inbox/${item.id}`, patch: { status: "picked_up", taskId: id, updatedAt: now }, version },
@@ -159,5 +156,5 @@ export function finishTask(
 
 /** Being stuck changes nothing on the task. It is only logged. */
 export function stuckNote(task: Task, actorId: string, line: string, now: string): Write[] {
-  return [laterEvent(task.id, actorId, "stuck", `Stuck: ${clean(line)}`, now)];
+  return [laterEvent(task.id, actorId, "stuck", `Stuck: ${cleanTyped(line)}`, now)];
 }

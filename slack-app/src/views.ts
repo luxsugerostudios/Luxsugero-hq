@@ -1,6 +1,6 @@
 import { isLate } from "../../src/lib/dates.ts";
 import { BRAND_IDS, type BrandId, type InboxItem, type Task } from "../../src/lib/types.ts";
-import { cleanText, cutText, cutTitle, type Linked, type People } from "./text.ts";
+import { cleanTyped, cutText, cutTitle, type Linked, type People } from "./text.ts";
 import type { Form } from "./writes.ts";
 
 export type Block = object;
@@ -12,7 +12,7 @@ const BRAND_LABEL: Record<BrandId, string> = {
   fh: "Forest & Hills",
   braj: "Braj Murliwala",
 };
-const NOTE_LIMIT = 2000;
+export const NOTE_LIMIT = 2000;
 const LINE_LIMIT = 500;
 const LINK_LIMIT = 800;
 const SECTION_LIMIT = 3000;
@@ -26,7 +26,8 @@ const plain = (text: string) => ({ type: "plain_text", text });
 const section = (text: string): Block => ({ type: "section", text: { type: "mrkdwn", text } });
 const context = (text: string): Block => ({ type: "context", elements: [{ type: "mrkdwn", text }] });
 
-function escapeText(text: string): string {
+/** Plain text, ready to put in a Slack message. */
+export function escapeText(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
@@ -115,6 +116,12 @@ export function doneForm(meta: string, title: string, folderUrl: string | null):
 export function stuckForm(meta: string, title: string): object {
   const blocks = [formHeading(title), input("line", "What is stopping you?", textBox(LINE_LIMIT))];
   return modal("task_stuck", "I'm stuck", "Send", blocks, meta);
+}
+
+/** One line in place of a form that no longer applies. */
+export function noticeView(text: string): object {
+  const blocks = [{ type: "section", text: plain(text) }];
+  return { type: "modal", title: plain("Task"), close: plain("Close"), blocks };
 }
 
 function button(text: string, actionId: string, value: string) {
@@ -209,7 +216,7 @@ export function readForm(values: any): Form {
 /** What is wrong, keyed by the input's block ID. */
 export function formErrors(form: Form, today: string): Record<string, string> {
   const errors: Record<string, string> = {};
-  if (!cleanText(form.title, {})) errors.title = "Add a title.";
+  if (!cleanTyped(form.title)) errors.title = "Add a title.";
   if (!form.ownerId) errors.owner = "Pick a person.";
   if (!form.dueDate) errors.due = "Pick a date.";
   else if (form.dueDate < today) errors.due = "Pick today or a later date.";
