@@ -102,6 +102,7 @@ export function mapTask(id: string, raw: unknown): Task | null {
     proofCheck: oneOf(raw.proofCheck, ["pending", "ok", "flagged"] as const),
     checker: text(raw.checker) || null,
     via: oneOf(raw.via, ["hq", "slack"] as const),
+    dropped: raw.dropped === true,
     createdAt: stamp(raw.createdAt) ?? "",
     updatedAt: stamp(raw.updatedAt) ?? "",
   };
@@ -323,6 +324,7 @@ export function readDashboard(raw: unknown): DashboardData {
   return {
     people,
     tasks,
+    dropped: [],
     agents,
     brands,
     leads,

@@ -1,14 +1,16 @@
 import { useMemo, useState } from "react";
 import { formatDay, kolkataDay } from "../lib/dates";
+import { dueOf } from "../lib/due";
 import { useHqContext } from "../lib/hq";
 import { orgSeat } from "../lib/orbit";
 import { parseStandup, type QuickDraft } from "../lib/quickAdd";
 import { makeTask } from "./TaskList";
+import { DueSelect } from "./ui/DueSelect";
 import { OwnerSelect, ownerLabel, useOwnerGroups } from "./ui/OwnerSelect";
 import { Attachments, LinkAdder, LinkList, type LinkDraft } from "./ui/Attachments";
 import { actorName } from "./TasksPanel";
 
-type Row = QuickDraft & { ownerId: string };
+type Row = QuickDraft & { ownerId: string; due: string };
 
 /**
  * Daily standup log. Admins (founder, Hari Om, Shrishti) write what happened
@@ -37,11 +39,13 @@ export function StandupsPanel() {
 
   function review(text: string) {
     setLines(text);
-    setRows(parseStandup(text, date, roster).map((row) => ({ ...row, ownerId: row.ownerId ?? "unassigned" })));
+    setRows(parseStandup(text, date, roster).map((row) => ({ ...row, ownerId: row.ownerId ?? "unassigned", due: row.dueDate ?? "" })));
   }
 
+  const incomplete = rows.filter((row) => row.title.trim() && (row.ownerId === "unassigned" || !row.due)).length;
+
   async function save() {
-    if (!summary.trim() && rows.length === 0) return;
+    if ((!summary.trim() && rows.length === 0) || incomplete) return;
     setSaving(true);
     const now = new Date().toISOString();
     const id = `${date}-${hq.personId ?? "admin"}-${now.slice(11, 19).replace(/:/g, "")}`;
@@ -69,7 +73,7 @@ export function StandupsPanel() {
                 title: row.title.trim(),
                 ownerId: row.ownerId,
                 givenDate: date,
-                dueDate: row.dueDate,
+                dueDate: dueOf(row.due),
                 brand: row.brand,
                 longTerm: row.longTerm,
                 flagAfterDays: row.longTerm ? 7 : null,
@@ -142,7 +146,7 @@ export function StandupsPanel() {
           {rows.length > 0 ? (
             <ul className="su-rows" aria-label="Tasks to create">
               {rows.map((row, index) => (
-                <li key={index} className={row.ownerId === "unassigned" ? "is-loose" : undefined}>
+                <li key={index} className={row.ownerId === "unassigned" || !row.due ? "is-loose" : undefined}>
                   <input
                     value={row.title}
                     aria-label="Task title"
@@ -150,15 +154,13 @@ export function StandupsPanel() {
                   />
                   <OwnerSelect
                     value={row.ownerId}
-                    allowNone
                     label="Owner"
                     onChange={(ownerId) => setRows((current) => current.map((item, i) => (i === index ? { ...item, ownerId } : item)))}
                   />
-                  <input
-                    type="date"
-                    value={row.dueDate ?? ""}
-                    aria-label="Due date"
-                    onChange={(event) => setRows((current) => current.map((item, i) => (i === index ? { ...item, dueDate: event.target.value || null } : item)))}
+                  <DueSelect
+                    value={row.due}
+                    label={`Due date of ${row.title}`}
+                    onChange={(due) => setRows((current) => current.map((item, i) => (i === index ? { ...item, due } : item)))}
                   />
                   <button type="button" className="ghost" aria-label={`Remove ${row.title}`} onClick={() => setRows((current) => current.filter((_, i) => i !== index))}>
                     Remove
@@ -169,9 +171,10 @@ export function StandupsPanel() {
           ) : null}
 
           <div className="row">
-            <button type="submit" className="primary" disabled={saving || (!summary.trim() && rows.length === 0)}>
+            <button type="submit" className="primary" disabled={saving || incomplete > 0 || (!summary.trim() && rows.length === 0)}>
               {saving ? "Saving…" : rows.length ? `Save standup and create ${rows.length} ${rows.length === 1 ? "task" : "tasks"}` : "Save standup"}
             </button>
+            {incomplete ? <span className="meta">{incomplete} {incomplete === 1 ? "task needs" : "tasks need"} an owner or a due date.</span> : null}
             {saved ? <span className="saved" role="status">{saved}</span> : null}
           </div>
         </form>

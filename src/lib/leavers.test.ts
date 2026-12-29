@@ -33,10 +33,8 @@ test("leavers are not in the org chart or the auto-balance team", () => {
   assert.equal(leaverName("constructor"), undefined);
 });
 
-test("the public page credits finished work but drops leavers from the crew", () => {
+test("the public page drops leavers from the crew and counts their open work as unowned", () => {
   const snapshot = buildPublicSnapshot({ ...data, agents: [], brands: [], pipelines: [], today: "2026-12-28" });
   assert.equal(snapshot.crew.some((row) => row.name === "Debo"), false);
-  assert.equal(snapshot.tasks.find((row) => row.title === "Task a")?.owner, "No owner");
-  assert.equal(snapshot.tasks.find((row) => row.title === "Task b")?.owner, "Debo");
   assert.equal(snapshot.orbit.unowned, 1);
 });

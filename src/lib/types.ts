@@ -67,12 +67,14 @@ export type Task = {
   startedAt: string | null;
   doneBy: string | null;
   doneByKind: DoerKind | null;
-  /** The attachment that proves the work. The link itself is team-only, because tasks are public. */
+  /** The attachment that proves the work. */
   proofId: string | null;
   proofCheck: ProofCheck | null;
   checker: string | null;
   /** Where the task was given. Empty on tasks from before this was recorded. */
   via: TaskVia | null;
+  /** Closed by an admin as no longer needed. Only counts while the task is done. */
+  dropped?: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -211,6 +213,8 @@ export type PipelineBoard = {
 export type DashboardData = {
   people: Person[];
   tasks: Task[];
+  /** Closed as no longer needed. Kept apart so they never count as finished work. */
+  dropped: Task[];
   agents: Agent[];
   brands: Brand[];
   leads: Lead[];
@@ -228,6 +232,7 @@ export type DashboardData = {
 export const EMPTY_DASHBOARD: DashboardData = {
   people: [],
   tasks: [],
+  dropped: [],
   agents: [],
   brands: [],
   leads: [],

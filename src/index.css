@@ -1134,6 +1134,12 @@ input, select, textarea { min-height: var(--control); }
   gap: 8px;
   align-items: center;
 }
+/* Save and Cancel only take a column while a row has changes to save. */
+@media (max-width: 1320px) and (min-width: 861px) {
+  .tl-head, .tl-row { grid-template-columns: 28px minmax(200px, 1fr) 160px 104px 136px; }
+  .tl-row > .tl-actions { grid-column: 2 / -1; }
+  .tl-row > .tl-actions:empty, .tl-head > :last-child { display: none; }
+}
 .tl-head { padding: 0 10px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .tl-row {
   background: var(--surface);
@@ -1476,3 +1482,7 @@ input, select, textarea { min-height: var(--control); }
 @media (max-width: 640px) {
   .log-row { grid-template-columns: 1fr; gap: 6px; }
 }
+
+.ask-flag.is-wait { background: var(--orange); color: #15151f; }
+.gate { max-width: 460px; margin: 12vh auto 0; display: grid; gap: 14px; }
+.gate p { margin: 0; color: var(--muted); }

@@ -13,9 +13,11 @@
  * left untouched (merge). "_delete": true removes that document.
  * The script never prints lead names or directive text.
  *
- * Two rules are checked against what HQ already holds, just before writing:
- * a task closes only with proof, and an action counts as approved only if a
- * person approved it in HQ. Rows that break a rule are held back or queued and
+ * Three rules are checked against what HQ already holds, just before writing:
+ * a task closes only with proof, a task closed as no longer needed stays closed
+ * until a person reopens it, and an action counts as approved only if a person
+ * approved it in HQ. A new task without an owner or a due date is written and
+ * listed, so the bot can ask for what is missing. Rows that break a rule are held back or queued and
  * listed; everything else in the file is still written.
  */
 
@@ -659,7 +661,17 @@ export function applyRules(ops, stored) {
   const proofExists = (id) => linked.has(`attachments/${id}`) || stored.has(`attachments/${id}`);
   for (const op of ops) {
     if (op.kind !== "set" || !/^tasks\/[^/]+$/.test(op.path)) continue;
-    const reason = doneWithoutProof(op.data, stored.get(op.path) ?? null, proofExists);
+    const current = stored.get(op.path) ?? null;
+    if (current?.dropped === true && current.status === "done" && op.data.status) {
+      heldTasks.add(op.path);
+      held.push(`${op.path} was not changed: a person closed it as no longer needed, and a person reopens it in HQ`);
+      continue;
+    }
+    if (!current && op.data.status !== "done") {
+      const missing = [!op.data.ownerId || op.data.ownerId === "unassigned" ? "an owner" : "", op.data.dueDate ? "" : "a due date"].filter(Boolean);
+      if (missing.length) held.push(`${op.path} was added without ${missing.join(" or ")}: ask once where the task was given`);
+    }
+    const reason = doneWithoutProof(op.data, current, proofExists);
     if (!reason) continue;
     heldTasks.add(op.path);
     held.push(`${op.path} was not closed: ${reason}`);
@@ -681,7 +693,7 @@ export function pathsToCheck(ops) {
   const paths = new Set();
   for (const op of ops) {
     if (op.kind !== "set") continue;
-    if (/^tasks\/[^/]+$/.test(op.path) && op.data.status === "done") paths.add(op.path);
+    if (/^tasks\/[^/]+$/.test(op.path)) paths.add(op.path);
     if (op.path.startsWith("agents/") && "mode" in op.data) paths.add(op.path);
   }
   return [...paths];

@@ -55,6 +55,7 @@ import {
   mapTask,
 } from "./map";
 import { withoutLeavers } from "./leavers";
+import { splitDropped } from "./tasks";
 import { directiveToAction } from "./messages";
 import { BUCKET_IDS } from "./orbit";
 import { mapPipeline } from "./pipeline";
@@ -95,6 +96,10 @@ export type Proof = { name: string; url: string } | { attachmentId: string };
 export type HqValue = {
   configured: boolean;
   phase: Phase;
+  /** False until Firebase has said whether someone is signed in. */
+  authReady: boolean;
+  /** True once the team's tasks have loaded. */
+  tasksReady: boolean;
   user: User | null;
   founderAccount: boolean;
   canEdit: boolean;
@@ -111,6 +116,8 @@ export type HqValue = {
   saveTask: (task: Task, summary?: string) => Promise<void>;
   /** The only way to close a task: the proof and the finish are saved together. */
   completeTask: (task: Task, proof: Proof) => Promise<void>;
+  /** Close a task nobody needs any more. It keeps its history and needs no proof. */
+  dropTask: (task: Task) => Promise<void>;
   reopenTask: (task: Task) => Promise<void>;
   placeTask: (task: Task, lane: OpenLane) => Promise<void>;
   proofFolders: FolderMap;
@@ -120,8 +127,8 @@ export type HqValue = {
   deleteTask: (id: string) => Promise<void>;
   createInbox: (item: InboxItem) => Promise<void>;
   updateInbox: (id: string, patch: Partial<Pick<InboxItem, "status" | "response" | "note" | "assignees" | "taskId" | "dueDate">>) => Promise<void>;
-  acceptInbox: (item: InboxItem) => Promise<void>;
-  convertInbox: (item: InboxItem, ownerId: string) => Promise<void>;
+  acceptInbox: (item: InboxItem, dueDate: string | null) => Promise<void>;
+  convertInbox: (item: InboxItem, ownerId: string, dueDate: string | null) => Promise<void>;
   saveLead: (lead: Lead, privateLead: PrivateLead | null) => Promise<void>;
   deleteLead: (code: string) => Promise<void>;
   /** What this person may approve, or null. */
@@ -189,10 +196,17 @@ function mapped<T>(
   return rows;
 }
 
+/** Clear the mark only when it is there, because a member may not touch the field. */
+function undrop(task: Task): { dropped?: false } {
+  return task.dropped ? { dropped: false } : {};
+}
+
 export function HqProvider({ children }: { children: ReactNode }) {
   const configured = isFirebaseConfigured();
   const services = configured ? getServices() : null;
   const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(!configured);
+  const [tasksReady, setTasksReady] = useState(false);
   const [phase, setPhase] = useState<Phase>(configured ? "connecting" : "unconfigured");
   const [data, setData] = useState<DashboardData>(() => loadSeed());
   const [actionError, setActionError] = useState<string | null>(null);
@@ -258,7 +272,9 @@ export function HqProvider({ children }: { children: ReactNode }) {
       if (active) setActionError(readable(error));
     });
     const unsub = onAuthStateChanged(services.auth, (next) => {
-      if (active) setUser(next);
+      if (!active) return;
+      setUser(next);
+      setAuthReady(true);
     });
     return () => {
       active = false;
@@ -275,7 +291,6 @@ export function HqProvider({ children }: { children: ReactNode }) {
     const buffer: DashboardData = {
       ...EMPTY_DASHBOARD,
       people: [],
-      tasks: [],
       agents: [],
       brands: [],
       leads: [],
@@ -285,12 +300,14 @@ export function HqProvider({ children }: { children: ReactNode }) {
     // every later snapshot must also reach the screen, or writes look like they
     // did nothing until a reload.
     const finish = () => {
-      if (failed || seen.size < 5) return;
+      if (failed || seen.size < 4) return;
       const first = !settled;
       settled = true;
       setData((prev) => ({
         ...prev,
-        ...withoutLeavers({ people: buffer.people, tasks: buffer.tasks }),
+        people: withoutLeavers({ people: buffer.people, tasks: [] }).people,
+        // Drop the bundled sample. The real tasks load once we know who is signed in.
+        tasks: first && !preview ? [] : prev.tasks,
         agents: buffer.agents,
         brands: buffer.brands,
         leads: buffer.leads,
@@ -307,7 +324,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
     };
 
     const listen = (
-      name: "people" | "tasks" | "agents" | "brands" | "leads",
+      name: "people" | "agents" | "brands" | "leads",
       apply: (docs: Array<{ id: string; data: () => DocumentData }>) => void,
     ) =>
       onSnapshot(
@@ -324,9 +341,6 @@ export function HqProvider({ children }: { children: ReactNode }) {
     const unsubs = [
       listen("people", (docs) => {
         buffer.people = mapped(docs, mapPerson);
-      }),
-      listen("tasks", (docs) => {
-        buffer.tasks = mapped(docs, mapTask);
       }),
       listen("agents", (docs) => {
         buffer.agents = mapped(docs, mapAgent);
@@ -349,8 +363,28 @@ export function HqProvider({ children }: { children: ReactNode }) {
     };
   }, [services]);
 
+  // Tasks, history and the main bucket are for the team only.
+  const team = Boolean(user) && phase === "live" && (isAdmin || isMember);
   useEffect(() => {
-    if (!services || phase !== "live") return;
+    if (!services || !team) return;
+    const unsub = onSnapshot(
+      collection(services.db, "tasks"),
+      (snap) => {
+        const rows = withoutLeavers({ people: [], tasks: mapped(snap.docs, mapTask) }).tasks;
+        setData((prev) => ({ ...prev, ...splitDropped(rows) }));
+        setTasksReady(true);
+      },
+      (error) => setActionError(readable(error)),
+    );
+    return () => {
+      unsub();
+      setTasksReady(false);
+      setData((prev) => ({ ...prev, tasks: [], dropped: [] }));
+    };
+  }, [services, team]);
+
+  useEffect(() => {
+    if (!services || !team) return;
     const db = services.db;
     const unsubInbox = onSnapshot(
       collection(db, "inbox"),
@@ -383,8 +417,9 @@ export function HqProvider({ children }: { children: ReactNode }) {
     return () => {
       unsubInbox();
       unsubHistory();
+      setData((prev) => ({ ...prev, inbox: [], history: {} }));
     };
-  }, [services, phase]);
+  }, [services, team]);
 
   // Attachments: links to Drive files on tasks and standups.
   useEffect(() => {
@@ -486,7 +521,8 @@ export function HqProvider({ children }: { children: ReactNode }) {
 
   const publishedKey = useRef("");
   useEffect(() => {
-    if (!services || phase !== "live" || !isAdmin) return;
+    // Without tasksReady this would publish zeros while the tasks are still loading.
+    if (!services || phase !== "live" || !isAdmin || !tasksReady) return;
     const snapshot = buildPublicSnapshot({
       people: data.people,
       tasks: data.tasks,
@@ -504,7 +540,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
       });
     }, 1200);
     return () => window.clearTimeout(handle);
-  }, [services, phase, isAdmin, data.people, data.tasks, data.agents, data.brands, data.pipelines]);
+  }, [services, phase, isAdmin, tasksReady, data.people, data.tasks, data.agents, data.brands, data.pipelines]);
 
   useEffect(() => {
     if (!services || !user || phase !== "live") {
@@ -638,6 +674,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
         proofCheck: task.proofCheck,
         checker: task.checker,
         via: task.via,
+        dropped: task.dropped === true,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       };
@@ -646,6 +683,8 @@ export function HqProvider({ children }: { children: ReactNode }) {
     return {
       configured,
       phase,
+      authReady,
+      tasksReady,
       user,
       founderAccount,
       canEdit,
@@ -727,12 +766,22 @@ export function HqProvider({ children }: { children: ReactNode }) {
           checker: "",
           now,
         });
-        batch.update(doc(services.db, "tasks", task.id), { ...done, checker: checkerFor(done.doneBy, data.history[task.id] ?? []) });
+        batch.update(doc(services.db, "tasks", task.id), { ...done, ...undrop(task), checker: checkerFor(done.doneBy, data.history[task.id] ?? []) });
         await batch.commit().catch((error: unknown) => {
           setActionError(readable(error));
           throw error;
         });
         await writeHistory(task.id, "status", "Marked done with proof");
+      },
+      async dropTask(task) {
+        if (!services || !isAdmin) {
+          const message = "Only an admin can close a task as no longer needed.";
+          setActionError(message);
+          throw new Error(message);
+        }
+        const now = new Date().toISOString();
+        await save(updateDoc(doc(services.db, "tasks", task.id), { ...laneFields(task, "todo", now), status: "done", lane: "done", closedAt: now, dropped: true }));
+        await writeHistory(task.id, "dropped", "Closed as no longer needed");
       },
       async reopenTask(task) {
         const mine = Boolean(personId && task.ownerId === personId);
@@ -741,7 +790,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
           setActionError(message);
           throw new Error(message);
         }
-        await updateDoc(doc(services.db, "tasks", task.id), laneFields(task, "todo", new Date().toISOString())).catch((error: unknown) => {
+        await updateDoc(doc(services.db, "tasks", task.id), { ...laneFields(task, "todo", new Date().toISOString()), ...undrop(task) }).catch((error: unknown) => {
           setActionError(readable(error));
           throw error;
         });
@@ -754,7 +803,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
           setActionError(message);
           throw new Error(message);
         }
-        await updateDoc(doc(services.db, "tasks", task.id), laneFields(task, lane, new Date().toISOString())).catch((error: unknown) => {
+        await updateDoc(doc(services.db, "tasks", task.id), { ...laneFields(task, lane, new Date().toISOString()), ...undrop(task) }).catch((error: unknown) => {
           setActionError(readable(error));
           throw error;
         });
@@ -845,7 +894,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
           throw error;
         });
       },
-      async acceptInbox(item) {
+      async acceptInbox(item, dueDate) {
         if (!services || !isMember || !personId) {
           const message = "Only a tagged member can accept a request.";
           setActionError(message);
@@ -863,7 +912,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
           title: item.title,
           ownerId: personId,
           givenDate: kolkataDay(),
-          dueDate: item.dueDate,
+          dueDate,
           status: "open",
           lane: "todo",
           closedAt: null,
@@ -895,7 +944,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
         });
         await writeHistory(taskId, "accepted", "Accepted from the main bucket");
       },
-      async convertInbox(item, ownerId) {
+      async convertInbox(item, ownerId, dueDate) {
         if (!services || !isAdmin) {
           const message = "Only an admin can convert a request into a task.";
           setActionError(message);
@@ -913,7 +962,7 @@ export function HqProvider({ children }: { children: ReactNode }) {
           title: item.title,
           ownerId,
           givenDate: kolkataDay(),
-          dueDate: item.dueDate,
+          dueDate,
           status: "open",
           lane: "todo",
           closedAt: null,
@@ -1106,6 +1155,8 @@ export function HqProvider({ children }: { children: ReactNode }) {
     };
   }, [
     actionError,
+    authReady,
+    tasksReady,
     approver,
     logState,
     rolesDoc,

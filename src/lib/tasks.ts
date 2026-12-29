@@ -46,3 +46,12 @@ export function taskLane(task: Pick<Task, "status" | "lane">): BoardLane {
   if (task.lane === "doing" || task.lane === "waiting") return task.lane;
   return "todo";
 }
+
+/** Closed as no longer needed, so it is not finished work and counts nowhere. */
+export function isDropped(task: Pick<Task, "status" | "dropped">): boolean {
+  return task.status === "done" && task.dropped === true;
+}
+
+export function splitDropped(tasks: Task[]): { tasks: Task[]; dropped: Task[] } {
+  return { tasks: tasks.filter((task) => !isDropped(task)), dropped: tasks.filter(isDropped) };
+}

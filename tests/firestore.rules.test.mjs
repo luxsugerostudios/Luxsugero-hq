@@ -149,12 +149,20 @@ beforeEach(async () => {
   });
 });
 
-test("public can read tasks, leads, inbox, and history, not directives or private names", async () => {
+test("the public can read leads, not tasks, inbox, history, directives or private names", async () => {
   const db = env.unauthenticatedContext().firestore();
-  await assertSucceeds(getDoc(doc(db, "tasks/t-debo")));
+  for (const outside of [db, authed(GUEST).firestore(), authed(EMPTY).firestore()]) {
+    await assertFails(getDoc(doc(outside, "tasks/t-debo")));
+    await assertFails(getDocs(collection(outside, "tasks")));
+    await assertFails(getDocs(collection(outside, "inbox")));
+    await assertFails(getDocs(collectionGroup(outside, "history")));
+  }
+  for (const inside of [authed(DEBO).firestore(), authed(HARI).firestore(), authed(FOUNDER).firestore()]) {
+    await assertSucceeds(getDocs(collection(inside, "tasks")));
+    await assertSucceeds(getDocs(collection(inside, "inbox")));
+    await assertSucceeds(getDocs(collectionGroup(inside, "history")));
+  }
   await assertSucceeds(getDoc(doc(db, "leads/SKY-PT-01")));
-  await assertSucceeds(getDoc(doc(db, "inbox/in-debo")));
-  await assertSucceeds(getDocs(collectionGroup(db, "history")));
   await assertFails(getDoc(doc(db, "directives/d1")));
   await assertFails(getDoc(doc(db, "private/vault/leads/SKY-PT-01")));
   await assertFails(getDoc(doc(db, "config/roles")));
@@ -335,7 +343,8 @@ test("team can read Kraya counts and only an admin can publish the public snapsh
     shippedThisWeek: 0,
     brands: [],
     crew: [],
-    tasks: [],
+    today: { late: 0, due: 0, fresh: 0 },
+    closedByDay: {},
     orbit: { agents: [], crew: [], unowned: 0 },
     pipeline: [{ brand: "Skybox", total: 2, syncedAt: "", stages: [{ name: "New Lead", count: 2 }] }],
   };
@@ -349,6 +358,7 @@ test("team can read Kraya counts and only an admin can publish the public snapsh
   await assertSucceeds(getDoc(doc(env.unauthenticatedContext().firestore(), "public/snapshot")));
   await assertFails(setDoc(doc(authed(DEBO).firestore(), "public/snapshot"), snapshot));
   await assertFails(setDoc(doc(authed(FOUNDER).firestore(), "public/snapshot"), { ...snapshot, email: FOUNDER }));
+  await assertFails(setDoc(doc(authed(FOUNDER).firestore(), "public/snapshot"), { ...snapshot, tasks: [{ title: "Layout" }] }));
   const member = authed(DEBO).firestore();
   await assertSucceeds(updateDoc(doc(member, "tasks/t-debo"), {
     status: "open",
@@ -364,8 +374,14 @@ test("team can read Kraya counts and only an admin can publish the public snapsh
   }));
 });
 
-test("history stays public and immutable", async () => {
-  const db = env.unauthenticatedContext().firestore();
+test("only an admin can close a task as no longer needed", async () => {
+  const drop = { ...laneFields({ ownerId: "debo", startedAt: null }, "todo", STAMP), status: "done", lane: "done", closedAt: STAMP, dropped: true };
+  await assertFails(updateDoc(doc(authed(DEBO).firestore(), "tasks/t-debo"), drop));
+  await assertSucceeds(updateDoc(doc(authed(HARI).firestore(), "tasks/t-debo"), drop));
+});
+
+test("history is readable by the team and immutable", async () => {
+  const db = authed(DEBO).firestore();
   await assertSucceeds(getDoc(doc(db, "tasks/t-debo/history/h1")));
   await assertFails(updateDoc(doc(db, "tasks/t-debo/history/h1"), { summary: "Changed" }));
 });

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CalendarCheck, ChartBar, ChartDonut, Eye, Funnel, ListChecks, MagnifyingGlass, Minus, Pause, Play, Plus, UsersThree } from "@phosphor-icons/react";
+import { CalendarCheck, ChartBar, ChartDonut, Eye, Funnel, MagnifyingGlass, Minus, Pause, Play, Plus, UsersThree } from "@phosphor-icons/react";
 import type { User } from "firebase/auth";
 import { addDays, kolkataDay } from "../lib/dates";
 import { BRAND_COLOR, LOAD_LABEL, loadLevel } from "../lib/orbit";
 import type { OrbitAgent, OrbitCrew, OrbitFilter, OrbitScene } from "../lib/orbitScene";
-import type { PublicSnapshot, PublicTask } from "../lib/publicSnapshot";
+import type { PublicCount, PublicSnapshot } from "../lib/publicSnapshot";
 import { SignInButton } from "./publicAuth";
 
 const KIND_COLOR = { hq: "#c6ff3d", brand: "#3de8ff", dept: "#5b5bff" } as const;
@@ -170,7 +170,7 @@ function StageBars({ stages }: { stages: { name: string; count: number }[] }) {
 /* ---------------- cockpit ---------------- */
 
 type Picked = { kind: "crew"; index: number } | { kind: "agent"; index: number } | null;
-type DockId = "numbers" | "leads" | "latest" | "find" | "view";
+type DockId = "numbers" | "leads" | "find" | "view";
 
 /**
  * A corner icon button that reveals a glass panel on hover (mouse) or tap/click
@@ -316,16 +316,12 @@ export function PublicCockpit({ snapshot, user }: { snapshot: PublicSnapshot; us
 
   /* ---- derived numbers, all from the published snapshot ---- */
   const today = kolkataDay();
-  const tasks = snapshot.tasks;
-  const active = tasks.filter((task) => task.status !== "done");
   const unowned = snapshot.orbit.unowned;
   const owned = Math.max(0, snapshot.open - unowned);
-  const lateBy = new Map<string, number>();
-  for (const task of tasks) if (task.status === "overdue") lateBy.set(task.owner, (lateBy.get(task.owner) ?? 0) + 1);
-  const lateRows = [...lateBy.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
-  const hasClosed = tasks.some((task) => task.closed);
+  const lateRows = [...snapshot.crew, ...snapshot.orbit.agents].filter((row) => row.late > 0).sort((a, b) => b.late - a.late).slice(0, 6);
+  const hasClosed = Object.keys(snapshot.closedByDay).length > 0;
   const week = Array.from({ length: 7 }, (_, i) => addDays(today, i - 6));
-  const closedPerDay = week.map((day) => tasks.filter((task) => task.closed === day).length);
+  const closedPerDay = week.map((day) => snapshot.closedByDay[day] ?? 0);
   const team = snapshot.crew.filter((row) => !/^everyone$/i.test(row.name));
   const withRoom = team.filter((row) => row.open <= 4).length;
 
@@ -337,10 +333,6 @@ export function PublicCockpit({ snapshot, user }: { snapshot: PublicSnapshot; us
   const [boardIndex, setBoardIndex] = useState(0);
   const board = boards[Math.min(boardIndex, Math.max(0, boards.length - 1))];
 
-  const latest = [...active]
-    .sort((a, b) => (b.given ?? "").localeCompare(a.given ?? "") || (a.status === "overdue" ? -1 : 1))
-    .slice(0, 5);
-
   const q = query.trim().toLowerCase();
   const results = q
     ? [
@@ -350,9 +342,6 @@ export function PublicCockpit({ snapshot, user }: { snapshot: PublicSnapshot; us
         ...snapshot.orbit.agents
           .map((agent, index) => ({ type: "agent" as const, index, label: agent.name, sub: "AI agent" }))
           .filter((row) => row.label.toLowerCase().includes(q)),
-        ...active
-          .filter((task) => task.title.toLowerCase().includes(q))
-          .map((task) => ({ type: "task" as const, index: snapshot.crew.findIndex((row) => row.name === task.owner), label: task.title, sub: task.owner })),
       ].slice(0, 7)
     : [];
 
@@ -372,13 +361,13 @@ export function PublicCockpit({ snapshot, user }: { snapshot: PublicSnapshot; us
       {/* top left: brand + search + sections */}
       <div className="cp-corner tl">
         <p className="cp-logo glass"><i aria-hidden="true" />Luxsugero HQ</p>
-        <Dock {...dockProps("find")} align="tl" icon={<MagnifyingGlass size={20} weight="bold" />} label="Search people, agents and tasks">
-          <label htmlFor="cp-search" className="sr-only">Search people, agents and tasks</label>
+        <Dock {...dockProps("find")} align="tl" icon={<MagnifyingGlass size={20} weight="bold" />} label="Search people and agents">
+          <label htmlFor="cp-search" className="sr-only">Search people and agents</label>
           <input
             id="cp-search"
             className="cp-search-input"
             type="search"
-            placeholder="Search people, agents, tasks"
+            placeholder="Search people and agents"
             value={query}
             autoComplete="off"
             onChange={(event) => setQuery(event.target.value)}
@@ -403,7 +392,7 @@ export function PublicCockpit({ snapshot, user }: { snapshot: PublicSnapshot; us
                 </li>
               ))}
             </ul>
-          ) : q ? <p className="cp-sub">No match.</p> : <p className="cp-sub">Try a name like Shrishti, an agent like Sales Head, or a task word.</p>}
+          ) : q ? <p className="cp-sub">No match.</p> : <p className="cp-sub">Try a name like Shrishti or an agent like Sales Head.</p>}
         </Dock>
         <nav className="cp-sections" aria-label="Sections">
           <button type="button" className="cp-icon glass" title="Today" aria-label="Today" onClick={() => scrollToId("today")}><CalendarCheck size={20} weight="bold" /></button>
@@ -432,7 +421,7 @@ export function PublicCockpit({ snapshot, user }: { snapshot: PublicSnapshot; us
         <SignInButton user={user} className="cp-signin" label={user ? undefined : "Sign in"} />
       </div>
 
-      {/* bottom left: numbers, lead mix, latest */}
+      {/* bottom left: numbers, lead mix */}
       <div className="cp-corner bl">
         <Dock {...dockProps("numbers")} align="bl" icon={<ChartBar size={20} weight="bold" />} label="Key numbers">
           <div className="cp-kpis">
@@ -446,7 +435,7 @@ export function PublicCockpit({ snapshot, user }: { snapshot: PublicSnapshot; us
               <h3>Late</h3>
               <p className="cp-num"><Count value={snapshot.overdue} /></p>
               <span className="cp-pill">{snapshot.open ? Math.round((snapshot.overdue / snapshot.open) * 100) : 0}% of open</span>
-              <MiniBars values={lateRows.map((row) => row[1])} labels={lateRows.map((row) => row[0])} accent="var(--pink)" />
+              <MiniBars values={lateRows.map((row) => row.late)} labels={lateRows.map((row) => row.name)} accent="var(--pink)" />
             </article>
             <article className="cp-kpi">
               <h3>Shipped this week</h3>
@@ -500,23 +489,6 @@ export function PublicCockpit({ snapshot, user }: { snapshot: PublicSnapshot; us
             </div>
           </div>
         </Dock>
-        <Dock {...dockProps("latest")} align="bl" icon={<ListChecks size={20} weight="bold" />} label="Latest work">
-          <div className="cp-card-head">
-            <h3>Latest work</h3>
-            <button type="button" className="cp-link" onClick={() => scrollToId("team")}>View all</button>
-          </div>
-          <ul className="cp-latest">
-            {latest.map((task, i) => (
-              <li key={`${task.title}-${i}`}>
-                <span className={`cp-avatar who-${task.ownerKind ?? "person"}`} aria-hidden="true">{task.ownerKind === "ai" ? "AI" : task.owner.slice(0, 1)}</span>
-                <div>
-                  <b>{task.owner}{task.status === "overdue" ? <em className="cp-late">late</em> : null}</b>
-                  <span title={task.title}>{task.title}</span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </Dock>
       </div>
 
       {/* bottom right: map controls + scroll on */}
@@ -536,13 +508,12 @@ export function PublicCockpit({ snapshot, user }: { snapshot: PublicSnapshot; us
       {/* person / agent detail slides in on the right */}
       <div className={`cp-detail-wrap${pickedCrew || pickedAgent ? " is-open" : ""}`}>
         <div className="cp-detail glass" aria-live="polite">
-          {pickedCrew ? <CrewDetail name={pickedCrew.name} open={pickedCrew.open} tasks={tasks.filter((task) => task.owner === pickedCrew.name)} user={user} onClose={() => setPicked(null)} /> : null}
+          {pickedCrew ? <CrewDetail row={snapshot.crew.find((row) => row.name === pickedCrew.name) ?? { ...pickedCrew, late: 0, done: 0 }} user={user} onClose={() => setPicked(null)} /> : null}
           {pickedAgent ? (
             <AgentDetail
-              name={pickedAgent.name}
+              row={pickedAgent}
               state={pickedAgent.state}
               reportsTo={pickedAgent.reportsTo}
-              tasks={tasks.filter((task) => task.owner === pickedAgent.name)}
               user={user}
               onClose={() => setPicked(null)}
             />
@@ -553,25 +524,8 @@ export function PublicCockpit({ snapshot, user }: { snapshot: PublicSnapshot; us
   );
 }
 
-function TaskMiniList({ tasks }: { tasks: PublicTask[] }) {
-  const active = tasks.filter((task) => task.status !== "done").sort((a, b) => (a.status === "overdue" ? -1 : 0) - (b.status === "overdue" ? -1 : 0));
-  if (!active.length) return <p className="cp-sub">Nothing open.</p>;
-  return (
-    <ul className="cp-tasks">
-      {active.slice(0, 5).map((task, i) => (
-        <li key={`${task.title}-${i}`} className={task.status}>
-          <span title={task.title}>{task.title}</span>
-          {task.status === "overdue" ? <em>late</em> : null}
-        </li>
-      ))}
-      {active.length > 5 ? <li className="more">+{active.length - 5} more</li> : null}
-    </ul>
-  );
-}
-
-function CrewDetail({ name, open, tasks, user, onClose }: { name: string; open: number; tasks: PublicTask[]; user: User | null; onClose: () => void }) {
+function CrewDetail({ row: { name, open, late, done }, user, onClose }: { row: PublicCount; user: User | null; onClose: () => void }) {
   const level = loadLevel(open);
-  const late = tasks.filter((task) => task.status === "overdue").length;
   return (
     <>
       <div className={`cp-detail-hero lv-${level}`}>
@@ -583,15 +537,14 @@ function CrewDetail({ name, open, tasks, user, onClose }: { name: string; open: 
       <div className="cp-detail-stats">
         <div><b>{open}</b><span>open</span></div>
         <div><b>{late}</b><span>late</span></div>
-        <div><b>{tasks.filter((task) => task.status === "done").length}</b><span>done this week</span></div>
+        <div><b>{done}</b><span>done this week</span></div>
       </div>
-      <TaskMiniList tasks={tasks} />
       <SignInButton user={user} className="cp-cta" label={user ? `Assign work to ${name}` : `Sign in to assign ${name}`} />
     </>
   );
 }
 
-function AgentDetail({ name, state, reportsTo, tasks, user, onClose }: { name: string; state: string; reportsTo: string; tasks: PublicTask[]; user: User | null; onClose: () => void }) {
+function AgentDetail({ row: { name, open, late, done }, state, reportsTo, user, onClose }: { row: PublicCount; state: string; reportsTo: string; user: User | null; onClose: () => void }) {
   return (
     <>
       <div className="cp-detail-hero ai">
@@ -600,7 +553,11 @@ function AgentDetail({ name, state, reportsTo, tasks, user, onClose }: { name: s
         <h3>{name}</h3>
         <p>AI agent{reportsTo ? ` · reports to ${reportsTo}` : ""}</p>
       </div>
-      <TaskMiniList tasks={tasks} />
+      <div className="cp-detail-stats">
+        <div><b>{open}</b><span>open</span></div>
+        <div><b>{late}</b><span>late</span></div>
+        <div><b>{done}</b><span>done this week</span></div>
+      </div>
       <SignInButton user={user} className="cp-cta" label={user ? "Send a directive in HQ" : "Sign in to direct this agent"} />
     </>
   );

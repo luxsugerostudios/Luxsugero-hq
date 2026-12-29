@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { formatDay, kolkataDay } from "../lib/dates";
 import { buildInsights } from "../lib/insights";
+import { dueOf } from "../lib/due";
 import { useHqContext } from "../lib/hq";
 import { BRAND_COLOR, loadLevel, orgSeat } from "../lib/orbit";
 import { visibleTasks } from "../lib/tasks";
 import { actorName } from "./TasksPanel";
 import { AgeBadge } from "./ui/AgeBadge";
+import { DueSelect } from "./ui/DueSelect";
 import { PersonPicker } from "./ui/PersonPicker";
 import { TaskDrawer } from "./ui/TaskDrawer";
 import type { Agent, BrandId, InboxItem, Person } from "../lib/types";
@@ -42,6 +44,7 @@ export function InboxPanel() {
   const [tab, setTab] = useState<InboxItem["status"]>("new");
   const [selected, setSelected] = useState<string | null>(null);
   const [ownerId, setOwnerId] = useState("");
+  const [due, setDue] = useState("");
   const [composing, setComposing] = useState(false);
   const [linked, setLinked] = useState<string | null>(null);
   const [sheet, setSheet] = useState(false);
@@ -62,6 +65,7 @@ export function InboxPanel() {
   }, [insights.workload]);
 
   useEffect(() => {
+    setDue(current?.dueDate ?? "");
     if (!current) return;
     const tagged = current.assignees
       .map((id) => insights.workload.find((row) => row.personId === id))
@@ -80,9 +84,9 @@ export function InboxPanel() {
         const next = tabItems[index + (event.key === "j" ? 1 : -1)];
         if (next) setSelected(next.id);
       }
-      if (event.key === "Enter" && current && hq.isAdmin && !current.taskId) {
+      if (event.key === "Enter" && current && hq.isAdmin && !current.taskId && ownerId && due) {
         event.preventDefault();
-        void hq.convertInbox(current, ownerId).then(() => setSelected(tabItems[index + 1]?.id ?? null)).catch(() => undefined);
+        void hq.convertInbox(current, ownerId, dueOf(due)).then(() => setSelected(tabItems[index + 1]?.id ?? null)).catch(() => undefined);
       }
       if (event.key.toLowerCase() === "d" && current && (hq.isAdmin || hq.isMember)) {
         event.preventDefault();
@@ -91,7 +95,7 @@ export function InboxPanel() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tabItems, current, hq, ownerId]);
+  }, [tabItems, current, hq, ownerId, due]);
 
   return (
     <section aria-labelledby="inbox-heading">
@@ -158,6 +162,8 @@ export function InboxPanel() {
               item={current}
               ownerId={ownerId}
               onOwner={setOwnerId}
+              due={due}
+              onDue={setDue}
               onDone={() => {
                 const index = tabItems.findIndex((item) => item.id === current.id);
                 setSelected(tabItems[index + 1]?.id ?? tabItems[index - 1]?.id ?? null);
@@ -193,17 +199,20 @@ function DeskDetail({
   item,
   ownerId,
   onOwner,
+  due,
+  onDue,
   onDone,
   onOpenTask,
 }: {
   item: InboxItem;
   ownerId: string;
   onOwner: (id: string) => void;
+  due: string;
+  onDue: (due: string) => void;
   onDone: () => void;
   onOpenTask: (taskId: string) => void;
 }) {
   const hq = useHqContext();
-  const [due, setDue] = useState(item.dueDate ?? "");
   const [note, setNote] = useState(item.note ?? "");
   const linked = item.taskId || hq.data.tasks.find((task) => task.inboxId === item.id)?.id || null;
   const tagged = Boolean(hq.personId && item.assignees.includes(hq.personId));
@@ -229,22 +238,22 @@ function DeskDetail({
         <>
           <p className="meta">Make this a task for</p>
           <PersonPicker value={ownerId} onChange={onOwner} listenKeys />
+          <label>
+            Due
+            <DueSelect value={due} onChange={onDue} />
+          </label>
           <div className="row">
-            <button type="button" className="primary" disabled={Boolean(linked)} onClick={() => void hq.convertInbox(item, ownerId).then(onDone).catch(() => undefined)}>
+            <button type="button" className="primary" disabled={Boolean(linked) || !ownerId || !due} onClick={() => void hq.convertInbox(item, ownerId, dueOf(due)).then(onDone).catch(() => undefined)}>
               {linked ? "Linked to task" : "Make task"}
             </button>
             <button type="button" className="ghost" onClick={() => void hq.updateInbox(item.id, { status: "done" }).then(onDone).catch(() => undefined)}>Mark done</button>
           </div>
-          <label>
-            Set due
-            <input type="date" value={due} onChange={(event) => {
-              setDue(event.target.value);
-              void hq.updateInbox(item.id, { dueDate: event.target.value || null }).catch(() => undefined);
-            }} />
-          </label>
         </>
       ) : canAct && item.status === "new" && !linked ? (
-        <button type="button" className="tick" onClick={() => void hq.acceptInbox(item).then(onDone).catch(() => undefined)}>Accept</button>
+        <div className="row">
+          <DueSelect value={due} onChange={onDue} />
+          <button type="button" className="tick" disabled={!due} onClick={() => void hq.acceptInbox(item, dueOf(due)).then(onDone).catch(() => undefined)}>Accept</button>
+        </div>
       ) : <p className="meta">{hq.isMember ? "Accept is only for a tagged teammate on a new request." : "Sign in to act on this request."}</p>}
       {canAct && item.status !== "done" && !hq.isAdmin ? (
         <button type="button" className="ghost" onClick={() => void hq.updateInbox(item.id, { status: "done" }).then(onDone).catch(() => undefined)}>Mark done</button>

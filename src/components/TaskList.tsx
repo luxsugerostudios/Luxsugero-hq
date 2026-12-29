@@ -1,11 +1,13 @@
 import { useRef, useState } from "react";
 import { burst } from "../lib/burst";
 import { formatDay, isOverdue } from "../lib/dates";
+import { dueOf } from "../lib/due";
 import { useHqContext } from "../lib/hq";
 import { BRAND_COLOR } from "../lib/orbit";
 import { taskLane } from "../lib/tasks";
 import { BRAND_IDS, type BrandId, type Lane, type Task } from "../lib/types";
 import { AgeBadge } from "./ui/AgeBadge";
+import { DueSelect } from "./ui/DueSelect";
 import { useProof } from "./ui/ProofDialog";
 import { ViaBadge } from "./ui/ViaBadge";
 import { OwnerSelect, ownerLabel, useOwnerGroups } from "./ui/OwnerSelect";
@@ -64,7 +66,7 @@ export function QuickAssign({ today, defaultOwner = "" }: { today: string; defau
   const [saved, setSaved] = useState("");
   const titleRef = useRef<HTMLInputElement>(null);
   if (!hq.isAdmin) return null;
-  const ready = title.trim().length > 0 && ownerId !== "";
+  const ready = title.trim().length > 0 && ownerId !== "" && dueDate !== "";
   return (
     <form
       className="qa"
@@ -72,11 +74,11 @@ export function QuickAssign({ today, defaultOwner = "" }: { today: string; defau
       onSubmit={(event) => {
         event.preventDefault();
         if (!ready) return;
-        const task = makeTask({ title: title.trim(), ownerId, givenDate: today, dueDate: dueDate || null, brand: brand || null });
+        const task = makeTask({ title: title.trim(), ownerId, givenDate: today, dueDate: dueOf(dueDate), brand: brand || null });
         void hq
-          .saveTask(task, ownerId === "unassigned" ? "Added with no owner" : `Assigned to ${ownerLabel(ownerId, groups)}`)
+          .saveTask(task, `Assigned to ${ownerLabel(ownerId, groups)}`)
           .then(() => {
-            setSaved(ownerId === "unassigned" ? "Added with no owner. It is at the top of the list." : `Assigned to ${ownerLabel(ownerId, groups)}.`);
+            setSaved(`Assigned to ${ownerLabel(ownerId, groups)}.`);
             setTitle("");
             titleRef.current?.focus();
             window.setTimeout(() => setSaved(""), 2500);
@@ -90,11 +92,11 @@ export function QuickAssign({ today, defaultOwner = "" }: { today: string; defau
         value={title}
         onChange={(event) => setTitle(event.target.value)}
         maxLength={180}
-        placeholder="New task, then pick an owner and press Enter"
+        placeholder="New task, then pick who and when"
         aria-label="Task title"
       />
-      <OwnerSelect value={ownerId} onChange={setOwnerId} allowNone label="Assign to" />
-      <input type="date" value={dueDate} min={today} onChange={(event) => setDueDate(event.target.value)} aria-label="Due date" />
+      <OwnerSelect value={ownerId} onChange={setOwnerId} label="Assign to" />
+      <DueSelect value={dueDate} onChange={setDueDate} />
       <select value={brand} onChange={(event) => setBrand(event.target.value as "" | BrandId)} aria-label="Brand">
         <option value="">No brand</option>
         {BRAND_IDS.map((id) => <option key={id} value={id}>{id}</option>)}

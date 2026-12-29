@@ -64,6 +64,21 @@ export function App() {
   );
 }
 
+function SignInGate() {
+  const { access, signIn, signOutUser } = useHqContext();
+  const guest = access === "guest";
+  return (
+    <section className="gate" aria-labelledby="gate-h">
+      <h2 id="gate-h">{guest ? "This account isn't on the team list" : "Sign in to open HQ"}</h2>
+      <p>{guest ? "Ask Abhay or Hari Om to add your Google account, or use a different one." : "Tasks, requests and approvals are for the Luxsugero team."}</p>
+      <div className="row">
+        <button type="button" className="primary" onClick={() => void (guest ? signOutUser() : signIn())}>{guest ? "Sign out" : "Sign in with Google"}</button>
+        <button type="button" className="ghost" onClick={() => { window.location.hash = "public"; }}>See the public page</button>
+      </div>
+    </section>
+  );
+}
+
 function Shell() {
   const hq = useHqContext();
   const [nav, setNav] = useState<NavId>(navFromHash);
@@ -87,7 +102,10 @@ function Shell() {
   }, []);
 
   const banner = bannerCopy(hq.phase);
-  const loading = hq.configured && hq.phase === "connecting";
+  const team = hq.isAdmin || hq.isMember;
+  // Tasks are private, so anyone outside the team sees a sign-in page instead of an empty HQ.
+  const locked = hq.phase === "live" && hq.authReady && (hq.access === "signed-out" || hq.access === "guest");
+  const loading = hq.configured && !locked && (hq.phase === "connecting" || (hq.phase === "live" && (!team || (Boolean(hq.user) && !hq.tasksReady))));
   const [assignOpen, setAssignOpen] = useState(false);
   const mineCount =
     hq.personId && hq.personId !== "founder" && hq.personId !== "admin"
@@ -116,7 +134,7 @@ function Shell() {
         />
       </header>
       <div className="frame">
-        <nav className="sidenav" aria-label="Sections">
+        {locked ? null : <nav className="sidenav" aria-label="Sections">
           {sections.map((item) => (
             <button
               key={item.id}
@@ -130,7 +148,7 @@ function Shell() {
               {item.id === "approvals" && toApprove > 0 ? <span className="pill">{toApprove}</span> : null}
             </button>
           ))}
-        </nav>
+        </nav>}
         <main id="main" className="content">
           {banner ? <p className="banner" role="status">{banner}</p> : null}
           {hq.actionError ? (
@@ -139,16 +157,17 @@ function Shell() {
               <button type="button" className="ghost" onClick={hq.clearActionError}>Dismiss</button>
             </p>
           ) : null}
+          {locked ? <SignInGate /> : null}
           {loading ? <p className="empty">Loading…</p> : null}
-          {!loading && nav === "overview" ? <OverviewPanel /> : null}
-          {!loading && nav === "mine" ? <TasksPanel mode="mine" /> : null}
-          {!loading && nav === "board" ? <TasksPanel mode="board" /> : null}
-          {!loading && nav === "inbox" ? <InboxPanel /> : null}
-          {!loading && nav === "standups" ? <StandupsPanel /> : null}
-          {!loading && nav === "pipeline" ? <PipelinePanel /> : null}
-          {!loading && nav === "insights" ? <InsightsPanel /> : null}
-          {!loading && nav === "agents" ? <AgentsPanel /> : null}
-          {!loading && nav === "approvals" ? <ApprovalsPanel /> : null}
+          {!loading && !locked && nav === "overview" ? <OverviewPanel /> : null}
+          {!loading && !locked && nav === "mine" ? <TasksPanel mode="mine" /> : null}
+          {!loading && !locked && nav === "board" ? <TasksPanel mode="board" /> : null}
+          {!loading && !locked && nav === "inbox" ? <InboxPanel /> : null}
+          {!loading && !locked && nav === "standups" ? <StandupsPanel /> : null}
+          {!loading && !locked && nav === "pipeline" ? <PipelinePanel /> : null}
+          {!loading && !locked && nav === "insights" ? <InsightsPanel /> : null}
+          {!loading && !locked && nav === "agents" ? <AgentsPanel /> : null}
+          {!loading && !locked && nav === "approvals" ? <ApprovalsPanel /> : null}
           {hq.isAdmin && nav !== "board" && nav !== "mine" ? (
             <button type="button" className="primary assign-fab" onClick={() => setAssignOpen(true)}>
               + Assign task

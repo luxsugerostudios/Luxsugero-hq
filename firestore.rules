@@ -5,12 +5,14 @@ rules_version = '2';
 // The bot writes with a service account, which skips these rules, so
 // scripts/push-data.mjs applies the same limits to it.
 //
-// Public reads stay open. Task administration is the founder plus any verified
+// Tasks, their history and the main bucket are for the team only; the public
+// page reads public/snapshot, which holds totals and no titles. Task
+// administration is the founder plus any verified
 // email listed in config/roles.admins (Hari Om and Shrishti).
 // Team members may only tick their own tasks and respond to inbox items tagged
 // to them or raised by them. Lead names, directives, and private data stay with
-// luxsugerostudios@gmail.com. History and the main bucket are public, but
-// documents may not contain an email address.
+// luxsugerostudios@gmail.com. Tasks,
+// history and the main bucket may not contain an email address.
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
@@ -132,7 +134,7 @@ service cloud.firestore {
         && shortTextOrNull(d.get('startedAt', null));
     }
 
-    // Tasks are public, so these fields must stay ids and dates, never links.
+    // Links live in attachments, so these fields stay ids and dates.
     function shortTextOrNull(value) {
       return value == null || (value is string && value.size() <= 80 && !value.matches('.*[@/].*'));
     }
@@ -152,6 +154,7 @@ service cloud.firestore {
       return isMember()
         && request.resource.data.ownerId == memberPersonId()
         && request.resource.data.status == 'open'
+        && request.resource.data.get('dropped', false) == false
         && request.resource.data.inboxId is string
         && exists(/databases/$(database)/documents/inbox/$(request.resource.data.inboxId))
         && get(/databases/$(database)/documents/inbox/$(request.resource.data.inboxId)).data.assignees
@@ -256,13 +259,13 @@ service cloud.firestore {
     }
 
     match /tasks/{taskId} {
-      allow read: if true;
+      allow read: if isTeam();
       allow create: if (isAdmin() && taskTextSafe()) || memberAcceptCreate();
       allow update: if (isAdmin() && taskTextSafe()) || memberTaskUpdate();
       allow delete: if isAdmin();
 
       match /history/{eventId} {
-        allow read: if true;
+        allow read: if isTeam();
         allow create: if historySafe() && (
           isFounder()
           || (isListedAdmin() && isMember())
@@ -274,7 +277,7 @@ service cloud.firestore {
 
     // Collection-group reads of history. Writes stay on the nested match above.
     match /{path=**}/history/{eventId} {
-      allow read: if true;
+      allow read: if isTeam();
     }
 
     // The operations head approves everything except finance.
@@ -473,7 +476,7 @@ service cloud.firestore {
 
     function publicSnapshotSafe() {
       return request.resource.data.keys().hasOnly([
-          'publishedAt', 'open', 'overdue', 'shippedThisWeek', 'brands', 'crew', 'tasks', 'orbit', 'pipeline', 'insights'
+          'publishedAt', 'open', 'overdue', 'shippedThisWeek', 'brands', 'crew', 'today', 'closedByDay', 'orbit', 'pipeline', 'insights'
         ])
         && request.resource.data.publishedAt is string
         && request.resource.data.publishedAt.size() < 40
@@ -486,7 +489,7 @@ service cloud.firestore {
     }
 
     match /inbox/{id} {
-      allow read: if true;
+      allow read: if isTeam();
       allow create: if canCreateInbox()
         && request.resource.data.status == 'new'
         && inboxTextSafe();

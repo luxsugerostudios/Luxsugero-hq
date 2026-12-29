@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { buildPlan, commitTo } from "./push-data.mjs";
+import { buildPlan, commitTo, applyRules, pathsToCheck } from "./push-data.mjs";
 
 const root = join(import.meta.dirname, "..");
 
@@ -240,7 +240,7 @@ test("a task pushed as done without proof stays open, and the rest of the file i
   const db = fakeDb({ "tasks/a": { status: "open" }, "tasks/b": { status: "done" } });
   const event = { id: "h1", personId: "gaurav", action: "status", summary: "Marked done", at: "2026-12-28T09:00:00.000Z" };
   const held = await push(db, {
-    tasks: [{ id: "a", status: "done", history: [event] }, { id: "b", status: "done", note: "Old one" }, { id: "c", title: "New work" }],
+    tasks: [{ id: "a", status: "done", history: [event] }, { id: "b", status: "done", note: "Old one" }, { id: "c", title: "New work", ownerId: "mayank", dueDate: "2027-01-04" }],
   });
   assert.equal(held.length, 1);
   assert.match(held[0], /tasks\/a was not closed: it has no proof/);
@@ -282,4 +282,25 @@ test("changing a routine sends it back for approval, and its work is flagged unt
   assert.equal((await push(db, { routines: [{ ...routine, instructions: "Sync tasks and email clients" }], ...run("two") })).length, 1);
   assert.equal(db.docs.get("actions/two").status, "proposed");
   assert.equal(db.docs.get("actions/two").alreadyDone, true);
+});
+
+test("a new task without an owner or a date is saved and listed, and an existing one is not", () => {
+  const ops = [
+    { kind: "set", path: "tasks/new", data: { id: "new", title: "A", ownerId: "unassigned", status: "open" } },
+    { kind: "set", path: "tasks/full", data: { id: "full", title: "B", ownerId: "mayank", dueDate: "2027-01-04", status: "open" } },
+    { kind: "set", path: "tasks/old", data: { id: "old", note: "Update" } },
+  ];
+  const result = applyRules(ops, new Map([["tasks/old", { status: "open" }]]));
+  assert.equal(result.ops.length, 3);
+  assert.deepEqual(result.held, ["tasks/new was added without an owner or a due date: ask once where the task was given"]);
+});
+
+test("the bot cannot bring back a task a person closed as no longer needed", () => {
+  const stored = new Map([["tasks/gone", { status: "done", dropped: true }]]);
+  const row = { kind: "set", path: "tasks/gone", data: { id: "gone", status: "open", lane: "todo" } };
+  const result = applyRules([row], stored);
+  assert.deepEqual(result.ops, []);
+  assert.match(result.held[0], /no longer needed/);
+  assert.deepEqual(pathsToCheck([row]), ["tasks/gone"]);
+  assert.match(buildPlan({ tasks: [{ id: "gone", dropped: false }] }).errors[0], /dropped is not allowed/);
 });

@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { addDays, closedThisWeek, daysOpen, formatDay, isCarriedForward, isOverdue, kolkataDay, weekBounds } from "../lib/dates";
+import { dueOf } from "../lib/due";
 import { burst } from "../lib/burst";
 import { useHqContext } from "../lib/hq";
 import { leaverName } from "../lib/leavers";
 import { BRAND_COLOR, ORG, firstName, loadLevel, orgSeat } from "../lib/orbit";
 import { AgeBadge } from "./ui/AgeBadge";
 import { TaskDrawer } from "./ui/TaskDrawer";
-import { OwnerSelect } from "./ui/OwnerSelect";
+import { DueSelect } from "./ui/DueSelect";
+import { OwnerSelect, ownerLabel, useOwnerGroups } from "./ui/OwnerSelect";
 import { ProofLink, useProof } from "./ui/ProofDialog";
 import { BalancePanel } from "./ui/BalancePanel";
 import { QuickAssign, TaskList, sortForDesk } from "./TaskList";
@@ -37,7 +39,7 @@ function ownerLine(ownerId: string, people: Person[], agents: { id: string; name
   return agents.find((agent) => agent.id === ownerId)?.name ?? actorName(ownerId, people);
 }
 
-type Show = "open" | "loose" | "late" | "today" | "done";
+type Show = "open" | "loose" | "late" | "today" | "done" | "dropped";
 type View = "list" | "matrix" | "radar";
 
 export function TasksPanel({ mode = "board" }: { mode?: "mine" | "board" }) {
@@ -77,9 +79,9 @@ export function TasksPanel({ mode = "board" }: { mode?: "mine" | "board" }) {
   }, [brandFilter, collapsed, personFilter, query]);
 
   const listed = sortForDesk(
-    visible
-      .map(({ task }) => task)
+    (show === "dropped" ? hq.data.dropped : visible.map(({ task }) => task))
       .filter((task) => {
+        if (show === "dropped") return true;
         if (show === "done") return closedThisWeek(task.status, task.closedAt, today);
         if (task.status !== "open") return false;
         if (show === "loose") return task.ownerId === "unassigned";
@@ -178,6 +180,7 @@ export function TasksPanel({ mode = "board" }: { mode?: "mine" | "board" }) {
             <option value="late">Late ({counts.late})</option>
             <option value="today">Due today ({counts.today})</option>
             <option value="done">Done this week ({counts.done})</option>
+            {hq.data.dropped.length ? <option value="dropped">No longer needed ({hq.data.dropped.length})</option> : null}
           </select>
         </label>
         <label>
@@ -447,10 +450,11 @@ export function AssignModal({ onClose }: { onClose: () => void }) {
 }
 
 function AssignForm({ onDone }: { onDone?: () => void }) {
-  const { data, saveTask } = useHqContext();
+  const { saveTask } = useHqContext();
+  const groups = useOwnerGroups();
   const today = kolkataDay();
   const [title, setTitle] = useState("");
-  const [ownerId, setOwnerId] = useState(data.people.find((person) => person.id !== "unassigned")?.id ?? "unassigned");
+  const [ownerId, setOwnerId] = useState("");
   const [dueDate, setDueDate] = useState("");
   const [brand, setBrand] = useState<"" | BrandId>("");
   const [longTerm, setLongTerm] = useState(false);
@@ -466,7 +470,7 @@ function AssignForm({ onDone }: { onDone?: () => void }) {
           title: title.trim(),
           ownerId,
           givenDate: today,
-          dueDate: dueDate || null,
+          dueDate: dueOf(dueDate),
           status: "open",
           lane: "todo",
           closedAt: null,
@@ -484,7 +488,7 @@ function AssignForm({ onDone }: { onDone?: () => void }) {
           updatedAt: now,
           ...longTermFields(longTerm),
         };
-        void saveTask(task, `Assigned to ${ownerId}`)
+        void saveTask(task, `Assigned to ${ownerLabel(ownerId, groups)}`)
           .then(() => {
             setTitle("");
             setLongTerm(false);
@@ -504,7 +508,7 @@ function AssignForm({ onDone }: { onDone?: () => void }) {
       </div>
       <label>
         Due
-        <input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
+        <DueSelect value={dueDate} onChange={setDueDate} />
       </label>
       <label>
         Brand
@@ -519,7 +523,7 @@ function AssignForm({ onDone }: { onDone?: () => void }) {
       </label>
       <LongTermField checked={longTerm} onChange={setLongTerm} />
       <div className="row">
-        <button type="submit" className="primary">Assign task</button>
+        <button type="submit" className="primary" disabled={!title.trim() || !ownerId || !dueDate}>Assign task</button>
         {onDone ? <button type="button" className="ghost" onClick={onDone}>Close</button> : null}
       </div>
     </form>
