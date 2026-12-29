@@ -1,12 +1,12 @@
 import type { InboxItem, Task } from "../../src/lib/types.ts";
 import type { Config } from "./config.ts";
-import type { Store, Write } from "./store.ts";
+import { StoreDown, type Doc, type Store, type Write } from "./store.ts";
 import type { People } from "./text.ts";
 import { escapeText, requestMessage, taskMessage } from "./views.ts";
 
 export type Deps = {
   config: Config;
-  store: Pick<Store, "get" | "query" | "commit">;
+  store: Pick<Store, "get" | "getMany" | "query" | "commit">;
   slack: (method: string, body: object) => Promise<any>;
   now: () => Date;
   /** Keeps the Worker running for work that goes on after the answer. */
@@ -42,7 +42,7 @@ export function logFailure(label: string, error: unknown): void {
   console.error(`${label}: ${error instanceof Error ? error.constructor.name : "unknown"}`);
 }
 
-const sentPath = (key: string) => `slackTasks/${key}`;
+export const sentPath = (key: string) => `slackTasks/${key}`;
 
 /** Records a task's message as already sent. */
 export function sentWrite(taskId: string, ownerId: string, giverName: string, place: Place, now: string): Write {
@@ -50,47 +50,67 @@ export function sentWrite(taskId: string, ownerId: string, giverName: string, pl
   return { path: sentPath(taskId), set: sent };
 }
 
-function isFree(sent: Sent, ownerId: string, now: Date): boolean {
+/** True when a new message to this owner may be sent. */
+export function isFree(sent: Sent, ownerId: string, now: Date): boolean {
   const fresh = now.getTime() - Date.parse(sent.claimedAt) <= STALE_MS;
   return sent.ownerId !== ownerId || (!sent.ts && !fresh);
 }
 
-/** True for the one run that may send this message. */
-async function claim(deps: Deps, path: string, ownerId: string, giverName: string): Promise<boolean> {
+/** The claim, for the one run that may send this message. Everyone else gets null. */
+async function claim(deps: Deps, path: string, ownerId: string, giverName: string, found: Doc | null): Promise<Sent | null> {
   const now = deps.now();
-  const found = await deps.store.get(path);
-  if (found && !isFree(found.data, ownerId, now)) return false;
+  if (found && !isFree(found.data, ownerId, now)) return null;
   const set: Sent = { ownerId, giverName, claimedAt: now.toISOString(), channel: null, ts: null };
   const condition = found ? { version: found.version } : { mustExist: false };
-  return (await deps.store.commit([{ path, set, ...condition }])) === "ok";
+  if ((await deps.store.commit([{ path, set, ...condition }])) === "ok") return set;
+  const holder = await deps.store.get(path);
+  if (holder && !isFree(holder.data, ownerId, now)) return null;
+  // A busy database also answers "conflict", and then nobody is sending it.
+  throw new StoreDown("message not claimed");
 }
 
-async function sendOnce(deps: Deps, key: string, ownerId: string, giverName: string, message: object): Promise<void> {
+/** Changes this run's claim, unless someone else has taken it since. */
+async function updateClaim(deps: Deps, path: string, mine: Sent, patch: Partial<Sent>): Promise<void> {
+  const found = await deps.store.get(path);
+  if (found?.data.ownerId !== mine.ownerId || found.data.claimedAt !== mine.claimedAt) return;
+  await deps.store.commit([{ path, patch, version: found.version }]);
+}
+
+type Message = { key: string; ownerId: string; giverName: string; content: object };
+
+/** True when this run sent it. `known` is the message's record, when it was already read. */
+async function sendOnce(deps: Deps, message: Message, known?: Doc | null): Promise<boolean> {
+  const { key, ownerId, giverName, content } = message;
   const slackId = slackIdOf(deps.config.people, ownerId);
+  if (!slackId) return false;
   const path = sentPath(key);
-  if (!slackId || !(await claim(deps, path, ownerId, giverName))) return;
+  const found = known === undefined ? await deps.store.get(path) : known;
+  const mine = await claim(deps, path, ownerId, giverName, found);
+  if (!mine) return false;
   let sent: Place;
   try {
-    sent = await deps.slack("chat.postMessage", { channel: slackId, ...message });
+    sent = await deps.slack("chat.postMessage", { channel: slackId, ...content });
   } catch (error) {
     // If this fails too, the claim goes stale and can be taken anyway.
-    await deps.store.commit([{ path, patch: { claimedAt: RELEASED } }]).catch(() => {});
+    await updateClaim(deps, path, mine, { claimedAt: RELEASED }).catch(() => {});
     throw error;
   }
   // The message is out, so failing to record it is not a failed send.
-  const record = { path, patch: { channel: sent.channel, ts: sent.ts } };
-  await deps.store.commit([record]).catch((error) => logFailure("record message", error));
+  const record = updateClaim(deps, path, mine, { channel: sent.channel, ts: sent.ts });
+  await record.catch((error) => logFailure("record message", error));
+  return true;
 }
 
-/** Messages the owner about a task, once. */
-export async function sendTask(deps: Deps, task: Task, giverName: string): Promise<void> {
-  await sendOnce(deps, task.id, task.ownerId, giverName, taskMessage(task, giverName, "new"));
+/** Messages the owner about a task, once. True when this run sent it. */
+export async function sendTask(deps: Deps, task: Task, giverName: string, known?: Doc | null): Promise<boolean> {
+  const content = taskMessage(task, giverName, "new");
+  return sendOnce(deps, { key: task.id, ownerId: task.ownerId, giverName, content }, known);
 }
 
 /** Asks the person to accept a request, once. */
 export async function sendRequest(deps: Deps, item: InboxItem, raiserName: string): Promise<void> {
-  const message = requestMessage(item.id, item, raiserName, "new");
-  await sendOnce(deps, `request-${item.id}`, item.assignees[0], raiserName, message);
+  const content = requestMessage(item.id, item, raiserName, "new");
+  await sendOnce(deps, { key: `request-${item.id}`, ownerId: item.assignees[0], giverName: raiserName, content });
 }
 
 /** Turns an accepted request's message into the task's, for when that did not happen on Accept. */

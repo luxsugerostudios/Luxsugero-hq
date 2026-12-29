@@ -357,7 +357,9 @@ async function sendOrAdmit(deps: Deps, actor: Actor, name: string, sending: Prom
 }
 
 async function sendNew(deps: Deps, actor: Actor, path: string, data: any): Promise<void> {
-  if (isTask(path)) return sendTask(deps, data, actor.name);
+  if (isTask(path)) return void (await sendTask(deps, data, actor.name));
+  // HQ may have changed the request since it was saved.
+  if (!data.assignees?.length) return tell(deps, actor.slackId, NOBODY_TOLD);
   const name = nameOf(deps.config.people, data.assignees[0]);
   await sendOrAdmit(deps, actor, name, sendRequest(deps, data, actor.name));
 }
