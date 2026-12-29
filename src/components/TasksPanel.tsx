@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { addDays, closedThisWeek, daysOpen, formatDay, isCarriedForward, isOverdue, kolkataDay, weekBounds } from "../lib/dates";
+import { addDays, closedThisWeek, daysOpen, formatDay, isCarriedForward, isLate, kolkataDay, weekBounds } from "../lib/dates";
 import { dueOf } from "../lib/due";
 import { burst } from "../lib/burst";
 import { useHqContext } from "../lib/hq";
@@ -58,7 +58,7 @@ export function TasksPanel({ mode = "board" }: { mode?: "mine" | "board" }) {
   const [balanceOpen, setBalanceOpen] = useState(false);
 
   const collapsed = useMemo(() => collapseOpenTasks(hq.data.tasks), [hq.data.tasks]);
-  const late = (task: Task) => isOverdue(task.status, task.givenDate, today, task.flagAfterDays, task.longTerm);
+  const late = (task: Task) => isLate(task, today);
   const open = collapsed.filter(({ task }) => task.status === "open");
   const counts = {
     open: open.length,
@@ -247,7 +247,7 @@ type MatrixCol = "todo" | "doing" | "waiting" | "overdue" | "done";
 
 function matrixColumn(task: Task, today: string): MatrixCol {
   if (closedThisWeek(task.status, task.closedAt, today)) return "done";
-  if (isOverdue(task.status, task.givenDate, today, task.flagAfterDays, task.longTerm)) return "overdue";
+  if (isLate(task, today)) return "overdue";
   const lane = taskLane(task);
   if (lane === "doing" || lane === "waiting") return lane;
   return "todo";
@@ -560,7 +560,7 @@ export function TaskCard({
   const canTick = isAdmin || (isMember && mine);
   const status = localStatus ?? task.status;
   const age = daysOpen(task.givenDate, today);
-  const overdue = status === "open" && isOverdue("open", task.givenDate, today, task.flagAfterDays, task.longTerm);
+  const overdue = isLate({ ...task, status }, today);
   const carried = status === "open" && isCarriedForward("open", task.givenDate, today);
   useEffect(() => {
     setLocalStatus(null);

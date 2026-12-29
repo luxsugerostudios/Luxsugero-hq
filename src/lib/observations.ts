@@ -1,4 +1,4 @@
-import { diffDays, isOverdue } from "./dates.ts";
+import { diffDays, isLate } from "./dates.ts";
 import { firstName, orgSeat } from "./orbit.ts";
 import { KRAYA_LABEL, type KrayaBrand } from "./pipeline.ts";
 import type { Person, PipelineBoard, Task } from "./types.ts";
@@ -60,9 +60,7 @@ export function buildHqNotes(input: {
     recommendations.push("Review tasks that have been open more than 7 days.");
   }
 
-  const overdue = open.filter((task) =>
-    isOverdue(task.status, task.givenDate, input.today, task.flagAfterDays, task.longTerm),
-  );
+  const overdue = open.filter((task) => isLate(task, input.today));
   if (input.names) {
     const byPerson = new Map<string, number>();
     let unnamed = 0;

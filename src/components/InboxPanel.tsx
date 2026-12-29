@@ -152,7 +152,7 @@ export function InboxPanel() {
               <span className="meta">{actorName(item.raisedBy, hq.data.people)}</span>
               {item.brand ? <i className="age-badge" style={{ background: BRAND_COLOR[item.brand] }}>{item.brand}</i> : null}
               <span className="meta">{item.dueDate ? formatDay(item.dueDate) : "No date"}</span>
-              <AgeBadge task={{ status: "open", givenDate: item.createdAt.slice(0, 10), flagAfterDays: null, longTerm: false }} today={today} />
+              <AgeBadge task={{ status: "open", givenDate: item.createdAt.slice(0, 10), dueDate: null, flagAfterDays: null, longTerm: false }} today={today} />
             </button>
           ))}
         </div>

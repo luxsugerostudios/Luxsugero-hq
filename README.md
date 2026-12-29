@@ -14,7 +14,7 @@ Until `firestore.rules` is published, Firestore is in production mode (default d
 
 ## Screens
 
-Tasks, agents, pipeline, and brands. Big counts first. Open tasks older than 3 days are marked **OVERDUE**. Days are calendar days in Asia/Kolkata.
+Tasks, agents, pipeline, and brands. Big counts first. An open task is late once its due date has passed. A task with no due date is late after 3 days open. Days are calendar days in Asia/Kolkata.
 
 Public lead cards show an anonymous code (`SKY-PT-01`), stage, hot/warm/cold, and days since last contact. Names, sources, emails, and phones are not on those cards.
 
@@ -231,7 +231,7 @@ Team read, admin write. Members can update their own.
 }
 ```
 
-`status` is `open` or `done`. `closedAt` is set when a task is marked done. `longTerm` and `flagAfterDays` are optional. Overdue means the task is open and the Asia/Kolkata calendar days since `givenDate` are greater than `flagAfterDays` when that number is set, otherwise 3. A long-term task (`longTerm: true`, usually `flagAfterDays: 7`) shows a Long-term badge. Optional `note`, `brand` (`stays`, `skybox`, `fh`, `braj`), and `inboxId` can be added. Carried means open and the given date is before today.
+`status` is `open` or `done`. `closedAt` is set when a task is marked done. `longTerm` and `flagAfterDays` are optional. Late (overdue) means the task is open and its `dueDate` is before today in Asia/Kolkata. With no `dueDate`, it is late when the calendar days since `givenDate` are greater than `flagAfterDays` when that number is set, otherwise 7 for a long-term task and 3 for the rest. A long-term task (`longTerm: true`, usually `flagAfterDays: 7`) shows a Long-term badge. Optional `note`, `brand` (`stays`, `skybox`, `fh`, `braj`), and `inboxId` can be added. Carried means open and the given date is before today.
 
 Finished tasks carry proof. `proofId` is the id of a row in `attachments`; the link itself never goes on the task. `doneBy` and `doneByKind` (`person` or `agent`) say who did it, `proofCheck` is `pending`, `ok`, or `flagged`, `checker` is who looks at a flagged one, and `startedAt` is the first move to Doing. `dropped: true` on a done task means an admin closed it as no longer needed: it needs no proof and counts nowhere, and only a person can set or undo it. When the bot finishes a task it sends both rows in one file:
 

@@ -5,6 +5,7 @@ import {
   daysOpen,
   diffDays,
   isCarriedForward,
+  isLate,
   isOverdue,
   weekBounds,
 } from "./dates.ts";
@@ -76,4 +77,22 @@ test("closed this week uses the Kolkata calendar day", () => {
     closedThisWeek("open", "2026-11-12T10:00:00.000Z", "2026-11-15"),
     false,
   );
+});
+
+test("a due date decides lateness, however long the task has been open", () => {
+  const task = { status: "open", givenDate: "2026-12-18", dueDate: "2027-01-16", flagAfterDays: null, longTerm: false };
+  assert.equal(isLate(task, "2026-12-29"), false);
+  assert.equal(isLate(task, "2027-01-16"), false);
+  assert.equal(isLate(task, "2027-01-17"), true);
+  assert.equal(isLate({ ...task, flagAfterDays: 3 }, "2026-12-29"), false);
+  assert.equal(isLate({ ...task, givenDate: "2026-12-28", dueDate: "2026-12-28", longTerm: true }, "2026-12-29"), true);
+  assert.equal(isLate({ ...task, status: "done" }, "2027-02-01"), false);
+});
+
+test("a task with no due date is late by how long it has been open", () => {
+  const task = { status: "open", givenDate: "2026-12-20", dueDate: null, flagAfterDays: null, longTerm: false };
+  assert.equal(isLate(task, "2026-12-23"), false);
+  assert.equal(isLate(task, "2026-12-24"), true);
+  assert.equal(isLate({ ...task, longTerm: true }, "2026-12-27"), false);
+  assert.equal(isLate({ ...task, dueDate: "" }, "2026-12-24"), true);
 });

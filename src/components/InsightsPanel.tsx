@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { diffDays, formatDay, isOverdue, kolkataDay } from "../lib/dates";
+import { diffDays, formatDay, isLate, kolkataDay } from "../lib/dates";
 import { PERIODS, brandStats, findFlags, kpis, personStats, projectBacklog, suggestions, trimLeadingEmpty, weeklySeries, windowFor, type PeriodId } from "../lib/analytics";
 import { BacklogChart, BrandBars, FlowChart, Timeline } from "./insights/Charts";
 import { PersonReview } from "./insights/PersonReview";
@@ -36,7 +36,7 @@ function AttentionBoard({ tasks, today, notes, showPeople = true }: { tasks: Tas
     return byPerson.get(id)!;
   };
   for (const task of open) {
-    const late = isOverdue(task.status, task.givenDate, today, task.flagAfterDays, task.longTerm);
+    const late = isLate(task, today);
     const stuck = diffDays(task.givenDate, today) > 7;
     if (late) flag(task).late.push(task);
     else if (stuck) flag(task).stuck.push(task);

@@ -1,4 +1,4 @@
-import { addDays, diffDays, isOverdue, stampToKolkataDay, weekBounds } from "./dates.ts";
+import { addDays, diffDays, isLate, stampToKolkataDay, weekBounds } from "./dates.ts";
 import type { Agent, Brand, Lead, Person, Stage, Task } from "./types.ts";
 import { STAGES } from "./types.ts";
 
@@ -48,9 +48,7 @@ export function buildInsights(
   today: string,
 ): Insights {
   const open = tasks.filter((task) => task.status === "open");
-  const overdue = open.filter((task) =>
-    isOverdue(task.status, task.givenDate, today, task.flagAfterDays, task.longTerm),
-  );
+  const overdue = open.filter((task) => isLate(task, today));
   const overdueByPerson = new Map<string, number>();
   for (const task of overdue) {
     overdueByPerson.set(task.ownerId, (overdueByPerson.get(task.ownerId) ?? 0) + 1);

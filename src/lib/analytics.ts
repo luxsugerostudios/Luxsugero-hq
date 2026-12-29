@@ -1,4 +1,4 @@
-import { addDays, diffDays, isOverdue, stampToKolkataDay } from "./dates.ts";
+import { addDays, diffDays, isLate, stampToKolkataDay } from "./dates.ts";
 import type { BrandId, Standup, Task, TaskHistory } from "./types.ts";
 
 /**
@@ -111,7 +111,7 @@ export function kpis(tasks: Task[], w: Window, today: string): Kpis {
     medianCycleDays: median(cycles),
     p85CycleDays: percentile(cycles, 85),
     open: open.length,
-    overdue: open.filter((task) => isOverdue("open", task.givenDate, asOf, task.flagAfterDays, task.longTerm) || (task.dueDate !== null && task.dueDate < asOf)).length,
+    overdue: open.filter((task) => isLate({ ...task, status: "open" }, asOf)).length,
     agingP90: percentile(ages, 90),
     stale: open.filter((task) => !task.longTerm && diffDays(task.givenDate, asOf) > 21).length,
     dueCoverage: open.length ? open.filter((task) => task.dueDate).length / open.length : null,
@@ -207,7 +207,7 @@ export function personStats(tasks: Task[], w: Window, today: string, ids: string
         onTimeRate: k.onTimeRate,
         medianCycleDays: k.medianCycleDays,
         avgAgeDays: ages.length ? Math.round(ages.reduce((a, b) => a + b, 0) / ages.length) : null,
-        overdue: open.filter((task) => isOverdue("open", task.givenDate, today, task.flagAfterDays, task.longTerm) || (task.dueDate !== null && task.dueDate < today)).length,
+        overdue: open.filter((task) => isLate(task, today)).length,
         noDue: open.filter((task) => !task.dueDate).length,
         loadZ: 0,
       };
@@ -234,7 +234,7 @@ export function brandStats(tasks: Task[], w: Window, prev: Window, today: string
         created: mine.filter((task) => inWindow(task.givenDate, w)).length,
         closed,
         closedPrev,
-        overdue: mine.filter((task) => task.status === "open" && (isOverdue("open", task.givenDate, today, task.flagAfterDays, task.longTerm) || (task.dueDate !== null && task.dueDate < today))).length,
+        overdue: mine.filter((task) => isLate(task, today)).length,
         share: totalClosed ? closed / totalClosed : 0,
         momentum: closedPrev ? (closed - closedPrev) / closedPrev : null,
       };

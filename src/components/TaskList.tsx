@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { burst } from "../lib/burst";
-import { formatDay, isOverdue } from "../lib/dates";
+import { formatDay, isLate } from "../lib/dates";
 import { dueOf } from "../lib/due";
 import { useHqContext } from "../lib/hq";
 import { BRAND_COLOR } from "../lib/orbit";
@@ -43,7 +43,7 @@ export function makeTask(fields: Pick<Task, "title" | "ownerId" | "givenDate"> &
 /** Sort: no owner first, then late, then by due date, then oldest given. */
 export function sortForDesk(tasks: Task[], today: string): Task[] {
   const rank = (task: Task) =>
-    task.status === "done" ? 3 : task.ownerId === "unassigned" ? 0 : isOverdue(task.status, task.givenDate, today, task.flagAfterDays, task.longTerm) ? 1 : 2;
+    task.status === "done" ? 3 : task.ownerId === "unassigned" ? 0 : isLate(task, today) ? 1 : 2;
   return [...tasks].sort(
     (a, b) =>
       rank(a) - rank(b) ||
@@ -245,7 +245,7 @@ export function TaskList({
           const draft = drafts[task.id] ?? draftOf(task);
           const base = draftOf(task);
           const dirty = draft.ownerId !== base.ownerId || draft.lane !== base.lane || draft.dueDate !== base.dueDate;
-          const late = isOverdue(task.status, task.givenDate, today, task.flagAfterDays, task.longTerm);
+          const late = isLate(task, today);
           const loose = task.ownerId === "unassigned";
           const edit = (patch: Partial<Draft>) => setDrafts((current) => ({ ...current, [task.id]: { ...draft, ...patch } }));
           return (

@@ -1,4 +1,4 @@
-import { closedThisWeek, diffDays, isOverdue, kolkataDay, stampToKolkataDay } from "./dates.ts";
+import { closedThisWeek, diffDays, isLate, kolkataDay, stampToKolkataDay } from "./dates.ts";
 import { ORG, agentState, firstName, orgSeat, REPORTS_TO, type AgentState } from "./orbit.ts";
 import { withoutLeavers } from "./leavers.ts";
 import { buildHqNotes } from "./observations.ts";
@@ -49,10 +49,6 @@ function safeText(value: string, max = 180): string {
   return trimmed;
 }
 
-function isLate(task: Task, today: string): boolean {
-  return isOverdue(task.status, task.givenDate, today, task.flagAfterDays, task.longTerm);
-}
-
 export function buildPublicSnapshot(raw: {
   people: Person[];
   tasks: Task[];
@@ -81,7 +77,7 @@ export function buildPublicSnapshot(raw: {
     const ago = day ? diffDays(day, today) : -1;
     if (ago >= 0 && ago < 7) closedByDay[day] = (closedByDay[day] ?? 0) + 1;
   }
-  const late = openTasks.filter((task) => isLate(task, today) || Boolean(task.dueDate && task.dueDate < today));
+  const late = openTasks.filter((task) => isLate(task, today));
   const onTime = openTasks.filter((task) => !late.includes(task));
 
   const fromRoster = input.people
@@ -120,7 +116,7 @@ export function buildPublicSnapshot(raw: {
   return {
     publishedAt: input.publishedAt ?? new Date().toISOString(),
     open: openTasks.length,
-    overdue: openTasks.filter((task) => isLate(task, today)).length,
+    overdue: late.length,
     shippedThisWeek: tasks.filter((task) => closedThisWeek(task.status, task.closedAt, today)).length,
     brands,
     crew,
