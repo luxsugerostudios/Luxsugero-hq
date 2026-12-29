@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { TEAM } from "../../src/lib/team.ts";
 import { MORNING_CRON, SYNC_CRON } from "./timer.ts";
 
 const PLACEHOLDER = "https://YOUR-WORKER-ADDRESS";
@@ -47,4 +48,11 @@ test("Cloudflare runs the two timers the Worker knows", () => {
 test("no secret is set in wrangler.jsonc", () => {
   assert.equal(wrangler().vars, undefined);
   assert.doesNotMatch(read("wrangler.jsonc"), /SLACK_SIGNING_SECRET|SLACK_BOT_TOKEN|GOOGLE_KEY|SLACK_TEAM/);
+});
+
+test("the guide lists HQ ids that HQ knows, the three who can assign among them", () => {
+  const listed = [...read("README.md").matchAll(/^\| `([a-z-]+)` \|/gm)].map((row) => row[1]);
+  const known = new Set(TEAM.map((person) => person.id));
+  assert.deepEqual(listed.filter((id) => !known.has(id)), []);
+  for (const id of ["abhay", "hari-om", "shrishti"]) assert.ok(listed.includes(id), id);
 });

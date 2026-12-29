@@ -64,10 +64,25 @@ Save, and deploy the change if Cloudflare asks. Then delete the downloaded key f
 
 - `team` is your Slack workspace ID. It starts with `T`. You can see it in the web address when you open Slack in a browser.
 - Each line under `people` starts with that person's Slack member ID. See "Add a person" below.
-- `id` is the name HQ uses for the person, such as `hari-om`. It must match HQ exactly.
+- `id` is the name HQ uses for the person, such as `hari-om`. Copy it from "HQ ids" below.
 - `name` is what people see in messages.
 
 Cloudflare does not show a secret again after you save it. Keep your own copy of the `SLACK_TEAM` text on your computer, outside this repo.
+
+#### HQ ids
+
+HQ's list of people is `TEAM` in `src/lib/team.ts`. An id is in small letters, with a hyphen instead of a space. It must match exactly. `/health` does not notice a wrong id, but that person's tasks then go to nobody HQ knows.
+
+| HQ id | Person |
+|---|---|
+| `abhay` | Abhay |
+| `hari-om` | Hari Om |
+| `shrishti` | Shrishti |
+| `mayank` | Mayank |
+| `intikhab` | Intikhab |
+| `gaurav` | Gaurav |
+
+`abhay`, `hari-om` and `shrishti` must be written exactly like this, or they lose the right to give tasks to others. Abhay's id is `abhay`, not `founder`.
 
 ### 5. Check it
 
@@ -77,7 +92,7 @@ Open your Worker's address with `/health` at the end. You want to see:
 {"ok":true,"missing":[]}
 ```
 
-If a name is listed under `missing`, that secret is not there, or its text was not pasted in full. This page does not test whether the keys are the right ones. Step 6 does that.
+If a name is listed under `missing`, that secret is not there or cannot be read. Its text may not be pasted in full. `SLACK_TEAM` is also listed when it has a typing mistake, such as a missing comma, curly quotes, or a person without an `id` or `name`. This page does not test whether the keys are the right ones. Step 6 does that.
 
 ### 6. Try one task
 
@@ -89,15 +104,18 @@ If a name is listed under `missing`, that secret is not there, or its text was n
 
 - `/task` opens a form. So does "Make this a task", in a message's menu.
 - A task you give yourself is saved straight away. Abhay, Hari Om and Shrishti can also give tasks to others. Anyone else's task for another person goes to HQ as a request, and that person accepts it.
-- Tasks given in HQ are sent to their owner within a few minutes. Tasks that were already there when you switched the app on are not sent one by one.
-- Each person with open tasks gets a short list at 9:00 AM India time, Monday to Saturday.
+- Tasks given in HQ are sent to their owner within a few minutes, if the owner is listed in `SLACK_TEAM`. Tasks that were already there when you switched the app on are not sent one by one.
+- Each person listed in `SLACK_TEAM` who has open tasks gets a short list at 9:00 AM India time, Monday to Saturday.
 
 ## Add a person
 
 1. In Slack, open their profile. Look in its menu for copying the member ID. It starts with `U` or `W`.
-2. Add a line under `people` in your copy of the `SLACK_TEAM` text. Put a comma between lines. The `id` must match the one HQ uses for them.
-3. In Cloudflare, replace the whole `SLACK_TEAM` secret with the new text, and save.
-4. Check `/health`.
+2. Keep your copy of the `SLACK_TEAM` text as it is, and edit a second copy.
+3. Add a line under `people`. Put a comma between lines. Take the `id` from "HQ ids" above. Someone who is not in that list must be added to HQ first.
+4. In Cloudflare, replace the whole `SLACK_TEAM` secret with the new text, and save.
+5. Check `/health`. If it lists `SLACK_TEAM`, paste the previous text back at once. Until then the app stops for everyone.
+
+Open tasks given to them in HQ since you switched the app on arrive within about an hour. The app sends at most 8 such messages an hour, so a long list takes longer. Older tasks are not sent one by one.
 
 To remove a person, delete their line and save it the same way.
 
@@ -106,9 +124,11 @@ To remove a person, delete their line and save it the same way.
 Do either one:
 
 - In Slack, disable or remove the app.
-- In Google Cloud, delete this app's key. It can then no longer read or write HQ.
+- In Google Cloud, delete this app's key. It stops reading and writing HQ within an hour, when its current access runs out. Removing the service account's role, or disabling the account, is the other way.
 
 The HQ bot keeps working, because it does not use this app or its key.
+
+To switch it back on, undo what you did. If you reinstalled the Slack app or made a new Google key, you may need to replace `SLACK_BOT_TOKEN` or `GOOGLE_KEY` in Cloudflare.
 
 ## What it writes in HQ
 
@@ -127,5 +147,5 @@ Only this app uses `slackTasks` and `slackState`.
 2. **Slack says "Ask Hari Om to add you to HQ in Slack."** That person is not in `SLACK_TEAM`. If everyone sees it, check the `team` ID.
 3. **Slack shows an error when you use `/task` or press a button.** Check that both addresses in the Slack app match your Worker's address, and that the signing secret is right.
 4. **It says HQ did not answer.** Check the `GOOGLE_KEY` secret, and that the service account has the Cloud Datastore User role in HQ's project.
-5. **No messages arrive.** Check the bot token, and that the app is still installed.
+5. **No messages arrive.** Check the bot token, and that the app is still installed. If only one person gets none, check their `id` against "HQ ids".
 6. **Still stuck?** Look at the Worker's logs in Cloudflare. They show what failed. Do not copy a key into chat when you ask for help.
