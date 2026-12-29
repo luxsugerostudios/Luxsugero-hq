@@ -10,7 +10,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --test src/lib/dates.test.ts src/lib/due.test.ts src/lib/insights.test.ts src/lib/tasks.test.ts src/lib/orbit.test.ts src/lib/messages.test.ts src/lib/rotation.test.ts src/lib/publicSnapshot.test.ts src/lib/observations.test.ts src/lib/quickAdd.test.ts src/lib/team.test.ts src/lib/leavers.test.ts src/lib/analytics.test.ts src/lib/links.test.ts src/lib/proof.test.ts orchestrator/core/proof.test.ts orchestrator/core/actions.test.ts scripts/push-data.test.mjs slack-app/src/text.test.ts slack-app/src/config.test.ts slack-app/src/slack.test.ts slack-app/src/store.test.ts",
+    "test": "node --test src/lib/dates.test.ts src/lib/due.test.ts src/lib/insights.test.ts src/lib/tasks.test.ts src/lib/orbit.test.ts src/lib/messages.test.ts src/lib/rotation.test.ts src/lib/publicSnapshot.test.ts src/lib/observations.test.ts src/lib/quickAdd.test.ts src/lib/team.test.ts src/lib/leavers.test.ts src/lib/analytics.test.ts src/lib/links.test.ts src/lib/proof.test.ts orchestrator/core/proof.test.ts orchestrator/core/actions.test.ts scripts/push-data.test.mjs slack-app/src/text.test.ts slack-app/src/config.test.ts slack-app/src/slack.test.ts slack-app/src/store.test.ts slack-app/src/writes.test.ts slack-app/src/views.test.ts",
     "check:slack": "tsc -p slack-app",
     "test:rules": "firebase emulators:exec --only firestore --project demo-luxsugero \"node --test --test-concurrency=1 tests/firestore.rules.test.mjs tests/slack-store.test.mjs\"",
     "check:seed": "node scripts/push-data.mjs --dry-run seed/seed.json && node scripts/push-data.mjs --dry-run seed/private.seed.example.json && node scripts/push-data.mjs --dry-run seed/roles.json",

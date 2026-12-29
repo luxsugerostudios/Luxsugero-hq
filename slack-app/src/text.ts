@@ -32,13 +32,18 @@ export function cleanText(raw: string, people: People): string {
     .trim();
 }
 
+export function cutText(text: string, limit: number): string {
+  // The replace drops half an emoji left by the cut.
+  return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "").trim();
+}
+
+export const cutTitle = (title: string): string => cutText(title, TITLE_LIMIT);
+
 /** One Slack line to a task draft. A leading mention names the owner. */
 export function draftFrom(raw: string, today: string, people: People): QuickDraft {
   const lead = /^\s*<@([A-Z0-9]+)(?:\|[^>]*)?>\s*[:,-]?\s*/.exec(raw);
   const mentioned = lead ? people[lead[1]] : undefined;
   const rest = lead && mentioned ? raw.slice(lead[0].length) : raw;
   const draft = parseQuickAdd(cleanText(rest, people), today, Object.values(people));
-  // The second replace drops half an emoji left by the cut.
-  const title = draft.title.slice(0, TITLE_LIMIT).replace(/[\uD800-\uDBFF]$/, "").trim();
-  return { ...draft, title, ownerId: mentioned?.id ?? draft.ownerId };
+  return { ...draft, title: cutTitle(draft.title), ownerId: mentioned?.id ?? draft.ownerId };
 }
