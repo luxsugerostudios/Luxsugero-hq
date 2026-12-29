@@ -1,0 +1,14 @@
+{
+  "name": "luxsugero-hq-slack",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "triggers": {
+    "crons": ["*/5 * * * *", "30 3 * * MON-SAT"]
+  },
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "observability": {
+    "enabled": true
+  }
+}
