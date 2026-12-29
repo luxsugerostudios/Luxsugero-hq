@@ -40,6 +40,9 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Check the Slack app
+        run: npm run check:slack
+
       - name: Firestore rules
         run: npm run test:rules
 

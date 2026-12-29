@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseQuickAdd, parseStandup } from "./quickAdd.ts";
+import { matchOwner, parseQuickAdd, parseStandup } from "./quickAdd.ts";
 
 const people = [
   { id: "debo", name: "Debo" },
@@ -35,4 +35,10 @@ test("standup splits lines and bullets", () => {
   assert.equal(rows[0].brand, "fh");
   assert.equal(rows[1].ownerId, "debo");
   assert.equal(rows[1].dueDate, "2026-11-18");
+});
+
+test("a name is matched by its leading words only when one person fits", () => {
+  assert.equal(matchOwner("hari om", people), "hari-om");
+  assert.equal(matchOwner("hari om", [...people, { id: "other", name: "Hari Om Sharma" }]), null);
+  assert.equal(matchOwner("hari o", people), null);
 });
