@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { SlackError, slackCall, verifySlack } from "./slack.ts";
@@ -56,6 +56,8 @@ test("throws Slack's error text, without the token", async () => {
   const cases: [typeof fetch, string][] = [
     [answer(200, '{"ok":false,"error":"channel_not_found"}'), "channel_not_found"],
     [answer(500, "<html>"), "http_500"],
+    // It answered, but the rest never came, so the call may have worked.
+    [answer(200, '{"ok":tr'), "unreachable"],
     [async () => { throw new Error("bot-token leaked"); }, "unreachable"],
   ];
   for (const [fetchFn, expected] of cases) {
@@ -66,4 +68,13 @@ test("throws Slack's error text, without the token", async () => {
       return true;
     });
   }
+});
+
+test("waits two seconds, or as long as it is told", async () => {
+  const waits = mock.method(AbortSignal, "timeout");
+  const ok = answer(200, '{"ok":true}');
+  await slackCall("bot-token", "views.open", {}, ok);
+  await slackCall("bot-token", "views.open", {}, ok, 10_000);
+  assert.deepEqual(waits.mock.calls.map((call) => call.arguments), [[2000], [10_000]]);
+  mock.restoreAll();
 });

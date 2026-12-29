@@ -35,20 +35,27 @@ const shownTitle = (title: string) => escapeText(cutText(title, SHOWN_TITLE));
 
 const firstName = (name: string) => name.trim().split(/\s+/)[0];
 
-const part = (date: Date, options: Intl.DateTimeFormatOptions) =>
-  new Intl.DateTimeFormat("en-IN", { ...options, timeZone: "UTC" }).format(date);
+// Kept, because building a formatter is slow.
+const MONTH = new Intl.DateTimeFormat("en-IN", { month: "long", timeZone: "UTC" });
+const WEEKDAY = new Intl.DateTimeFormat("en-IN", { weekday: "long", timeZone: "UTC" });
+
+/** The due date, or null when there is none or it is not a real day. */
+function dueOf({ dueDate }: { dueDate: string | null }): string | null {
+  const time = Date.parse(`${dueDate}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === dueDate ? dueDate : null;
+}
 
 /** "1 January". The year is added only when it is more than one from today's. */
 function dayMonth(iso: string, today: string): string {
   const date = new Date(`${iso}T00:00:00Z`);
-  const text = `${date.getUTCDate()} ${part(date, { month: "long" })}`;
+  const text = `${date.getUTCDate()} ${MONTH.format(date)}`;
   const year = date.getUTCFullYear();
   return Math.abs(year - Number(today.slice(0, 4))) > 1 ? `${text} ${year}` : text;
 }
 
 /** "Friday, 1 January". */
 function longDay(iso: string, today: string): string {
-  return `${part(new Date(`${iso}T00:00:00Z`), { weekday: "long" })}, ${dayMonth(iso, today)}`;
+  return `${WEEKDAY.format(new Date(`${iso}T00:00:00Z`))}, ${dayMonth(iso, today)}`;
 }
 
 function input(id: string, label: string, element: object, optional = false): Block {
@@ -133,7 +140,8 @@ type Item = Pick<Task, "title" | "dueDate" | "brand">;
 /** A direct message about one task or request. */
 function message(heading: string, item: Item, today: string, extra: string, buttons: object[]) {
   const title = shownTitle(item.title);
-  const due = item.dueDate ? `Due ${longDay(item.dueDate, today)}` : "No due date";
+  const day = dueOf(item);
+  const due = day ? `Due ${longDay(day, today)}` : "No due date";
   const when = item.brand ? `${due} · ${escapeText(BRAND_LABEL[item.brand])}` : due;
   const body = [escapeText(heading), title, when, extra].filter(Boolean).join("\n");
   const actions = buttons.length ? [{ type: "actions", elements: buttons }] : [];
@@ -166,7 +174,7 @@ export function requestMessage(
   const accepted = state === "accepted";
   const extra = accepted ? "You accepted this." : "";
   // A request with no date cannot become a task.
-  const buttons = accepted || !item.dueDate ? [] : [button("Accept", "request_accept", id)];
+  const buttons = accepted || !dueOf(item) ? [] : [button("Accept", "request_accept", id)];
   return message(`New request from ${firstName(raiserName)}`, item, item.createdAt.slice(0, 10), extra, buttons);
 }
 
@@ -187,7 +195,8 @@ function listed(tasks: Task[], line: (task: Task) => string): Block[] {
 /** One person's list for the day, or null when there is nothing to show. */
 export function morningList(tasks: Task[], personId: string, today: string): Block[] | null {
   // Dropped tasks are closed, so "open" leaves them out too.
-  const open = tasks.filter((task) => task.ownerId === personId && task.status === "open").sort(byDate);
+  const mine = tasks.filter((task) => task.ownerId === personId && task.status === "open");
+  const open = mine.map((task) => ({ ...task, dueDate: dueOf(task) })).sort(byDate);
   if (open.length === 0) return null;
   const late = open.filter((task) => isLate(task, today)).sort(byLateness);
   const rest = open.filter((task) => !late.includes(task));

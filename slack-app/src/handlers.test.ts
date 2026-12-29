@@ -247,7 +247,7 @@ describe("Create", () => {
     assert.equal(message.text, "New task from Hari: Sample banner");
     assert.deepEqual(buttons(message), ["Start", "Done", "I'm stuck"]);
     assert.deepEqual(t.store.data("slackTasks/slack-V1"), {
-      ownerId: "mayank", giverName: "Hari Om Sample", claimedAt: "2026-12-29T04:00:00.000Z", channel: "D-UMAY", ts: "1800000000.000001",
+      ownerId: "mayank", giverName: "Hari Om Sample", claimedAt: "2026-12-29T04:00:00.000Z", channel: "D-UMAY", ts: "1800000000.000001", tries: 1,
     });
   });
 
@@ -349,7 +349,7 @@ describe("Create", () => {
 
 describe("sendTask", () => {
   const claimed = (fields: object) =>
-    ({ ownerId: "mayank", giverName: "Hari Om Sample", claimedAt: "2026-12-29T03:59:00.000Z", channel: null, ts: null, ...fields });
+    ({ ownerId: "mayank", giverName: "Hari Om Sample", claimedAt: "2026-12-29T03:59:00.000Z", channel: null, ts: null, tries: 1, ...fields });
 
   it("sends again after a failed send", async () => {
     const t = setup();
@@ -425,6 +425,51 @@ describe("sendTask", () => {
     t.store.commit = async () => "conflict";
     await assert.rejects(sendTask(t.deps, task() as any, "Hari Om Sample"), StoreDown);
     assert.equal(t.calls.length, 0);
+  });
+
+  it("counts tries for one owner, and starts again for a new one", async () => {
+    const t = setup();
+    const tries = () => t.store.data("slackTasks/t1").tries;
+    t.failing.add("chat.postMessage");
+    const fail = (fields = {}) => assert.rejects(sendTask(t.deps, task(fields) as any, "Hari Om Sample"), SlackError);
+    await fail();
+    await fail();
+    assert.equal(tries(), 2);
+    t.slackError.text = "unreachable";
+    await fail();
+    assert.equal(tries(), 6);
+    await fail({ ownerId: "gaurav" });
+    assert.equal(tries(), 4);
+  });
+
+  it("counts a message that cannot be built as a try", async () => {
+    const t = setup();
+    await assert.rejects(sendTask(t.deps, task({ title: null }) as any, "Hari Om Sample"), TypeError);
+    const { tries, claimedAt } = t.store.data("slackTasks/t1");
+    assert.deepEqual([tries, claimedAt], [1, new Date(0).toISOString()]);
+    assert.equal(t.calls.length, 0);
+  });
+
+  /** Makes the next commits that change a claim fail, as a busy database does. */
+  function busyRecords(t: Setup, count: number) {
+    const commit = t.store.commit.bind(t.store);
+    t.store.commit = async (writes) => ("patch" in writes[0] && count-- > 0 ? "conflict" : commit(writes));
+  }
+
+  it("records a sent message again when HQ was busy", async () => {
+    const t = setup();
+    busyRecords(t, 1);
+    assert.equal(await sendTask(t.deps, task() as any, "Hari Om Sample"), true);
+    assert.equal(t.store.data("slackTasks/t1").channel, "D-UMAY");
+    assert.deepEqual(logged, []);
+  });
+
+  it("says in the log when a sent message was not recorded", async () => {
+    const t = setup();
+    busyRecords(t, 2);
+    assert.equal(await sendTask(t.deps, task() as any, "Hari Om Sample"), true);
+    assert.equal(t.store.data("slackTasks/t1").ts, null);
+    assert.deepEqual(logged, ["record message: StoreDown"]);
   });
 
   it("uses the record it is given instead of reading it", async () => {

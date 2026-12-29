@@ -1,5 +1,6 @@
 import type { InboxItem, Task } from "../../src/lib/types.ts";
 import type { Config } from "./config.ts";
+import { SlackError } from "./slack.ts";
 import { StoreDown, type Doc, type Store, type Write } from "./store.ts";
 import type { People } from "./text.ts";
 import { escapeText, requestMessage, taskMessage } from "./views.ts";
@@ -16,12 +17,16 @@ export type Deps = {
 /** One message in Slack. */
 export type Place = { channel: string; ts: string };
 
-/** What `slackTasks` keeps about a task's message. No `ts` means it is not sent yet. */
-type Sent = { ownerId: string; giverName: string; claimedAt: string; channel: string | null; ts: string | null };
+/** What `slackTasks` keeps about a task's message. No `ts` means it is not sent yet. `tries` counts for this owner only. */
+type Sent = { ownerId: string; giverName: string; claimedAt: string; channel: string | null; ts: string | null; tries: number };
 
 const STALE_MS = 5 * 60 * 1000;
 /** A claim this old can be taken by anyone. */
 const RELEASED = new Date(0).toISOString();
+/** The timer stops trying one owner after this many. */
+export const MAX_TRIES = 10;
+/** Added when a message may have arrived, so it is repeated at most twice. */
+const UNCERTAIN_TRIES = 3;
 
 /** Someone linked twice is reached at the first ID. */
 export function slackIdOf(people: People, personId: string): string | undefined {
@@ -46,8 +51,13 @@ export const sentPath = (key: string) => `slackTasks/${key}`;
 
 /** Records a task's message as already sent. */
 export function sentWrite(taskId: string, ownerId: string, giverName: string, place: Place, now: string): Write {
-  const sent: Sent = { ownerId, giverName, claimedAt: now, channel: place.channel, ts: place.ts };
+  const sent: Sent = { ownerId, giverName, claimedAt: now, channel: place.channel, ts: place.ts, tries: 1 };
   return { path: sentPath(taskId), set: sent };
+}
+
+/** How often a message to this owner was tried. */
+export function triesFor(found: Doc | null, ownerId: string): number {
+  return found?.data.ownerId === ownerId ? found.data.tries : 0;
 }
 
 /** True when a new message to this owner may be sent. */
@@ -60,7 +70,8 @@ export function isFree(sent: Sent, ownerId: string, now: Date): boolean {
 async function claim(deps: Deps, path: string, ownerId: string, giverName: string, found: Doc | null): Promise<Sent | null> {
   const now = deps.now();
   if (found && !isFree(found.data, ownerId, now)) return null;
-  const set: Sent = { ownerId, giverName, claimedAt: now.toISOString(), channel: null, ts: null };
+  const tries = triesFor(found, ownerId) + 1;
+  const set: Sent = { ownerId, giverName, claimedAt: now.toISOString(), channel: null, ts: null, tries };
   const condition = found ? { version: found.version } : { mustExist: false };
   if ((await deps.store.commit([{ path, set, ...condition }])) === "ok") return set;
   const holder = await deps.store.get(path);
@@ -69,18 +80,35 @@ async function claim(deps: Deps, path: string, ownerId: string, giverName: strin
   throw new StoreDown("message not claimed");
 }
 
-/** Changes this run's claim, unless someone else has taken it since. */
+/** Changes this run's claim, unless someone else has taken it since. Tries twice, as HQ can be busy. */
 async function updateClaim(deps: Deps, path: string, mine: Sent, patch: Partial<Sent>): Promise<void> {
-  const found = await deps.store.get(path);
-  if (found?.data.ownerId !== mine.ownerId || found.data.claimedAt !== mine.claimedAt) return;
-  await deps.store.commit([{ path, patch, version: found.version }]);
+  const attempt = async () => {
+    const found = await deps.store.get(path);
+    if (found?.data.ownerId !== mine.ownerId || found.data.claimedAt !== mine.claimedAt) return "ok";
+    return deps.store.commit([{ path, patch, version: found.version }]);
+  };
+  try {
+    if ((await attempt().catch(() => "conflict")) === "ok") return;
+    if ((await attempt()) !== "ok") throw new StoreDown("not recorded");
+  } catch (error) {
+    // Whether the message went out is already settled, so this changes nothing for the caller.
+    logFailure("record message", error);
+  }
 }
 
-type Message = { key: string; ownerId: string; giverName: string; content: object };
+/** Lets a failed message be tried again, and counts one that may have arrived as more tries. */
+async function release(deps: Deps, path: string, mine: Sent, error: unknown): Promise<void> {
+  const uncertain = error instanceof SlackError && error.message === "unreachable";
+  const tries = mine.tries + (uncertain ? UNCERTAIN_TRIES : 0);
+  await updateClaim(deps, path, mine, { claimedAt: RELEASED, tries });
+  if (tries >= MAX_TRIES) console.error("gave up on a message");
+}
+
+type Message = { key: string; ownerId: string; giverName: string; build: () => object };
 
 /** True when this run sent it. `known` is the message's record, when it was already read. */
 async function sendOnce(deps: Deps, message: Message, known?: Doc | null): Promise<boolean> {
-  const { key, ownerId, giverName, content } = message;
+  const { key, ownerId, giverName, build } = message;
   const slackId = slackIdOf(deps.config.people, ownerId);
   if (!slackId) return false;
   const path = sentPath(key);
@@ -89,28 +117,26 @@ async function sendOnce(deps: Deps, message: Message, known?: Doc | null): Promi
   if (!mine) return false;
   let sent: Place;
   try {
-    sent = await deps.slack("chat.postMessage", { channel: slackId, ...content });
+    // Built here, so a message that cannot be built counts as a try.
+    sent = await deps.slack("chat.postMessage", { channel: slackId, ...build() });
   } catch (error) {
-    // If this fails too, the claim goes stale and can be taken anyway.
-    await updateClaim(deps, path, mine, { claimedAt: RELEASED }).catch(() => {});
+    await release(deps, path, mine, error);
     throw error;
   }
-  // The message is out, so failing to record it is not a failed send.
-  const record = updateClaim(deps, path, mine, { channel: sent.channel, ts: sent.ts });
-  await record.catch((error) => logFailure("record message", error));
+  await updateClaim(deps, path, mine, { channel: sent.channel, ts: sent.ts });
   return true;
 }
 
 /** Messages the owner about a task, once. True when this run sent it. */
 export async function sendTask(deps: Deps, task: Task, giverName: string, known?: Doc | null): Promise<boolean> {
-  const content = taskMessage(task, giverName, "new");
-  return sendOnce(deps, { key: task.id, ownerId: task.ownerId, giverName, content }, known);
+  const build = () => taskMessage(task, giverName, "new");
+  return sendOnce(deps, { key: task.id, ownerId: task.ownerId, giverName, build }, known);
 }
 
 /** Asks the person to accept a request, once. */
 export async function sendRequest(deps: Deps, item: InboxItem, raiserName: string): Promise<void> {
-  const content = requestMessage(item.id, item, raiserName, "new");
-  await sendOnce(deps, { key: `request-${item.id}`, ownerId: item.assignees[0], giverName: raiserName, content });
+  const build = () => requestMessage(item.id, item, raiserName, "new");
+  await sendOnce(deps, { key: `request-${item.id}`, ownerId: item.assignees[0], giverName: raiserName, build });
 }
 
 /** Turns an accepted request's message into the task's, for when that did not happen on Accept. */

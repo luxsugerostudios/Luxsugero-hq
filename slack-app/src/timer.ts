@@ -1,7 +1,7 @@
 import { kolkataDay } from "../../src/lib/dates.ts";
 import { personOf } from "../../src/lib/proof.ts";
 import type { Task } from "../../src/lib/types.ts";
-import { isFree, logFailure, nameOf, sendTask, sentPath, slackIdOf, type Deps } from "./send.ts";
+import { isFree, logFailure, MAX_TRIES, nameOf, sendTask, sentPath, slackIdOf, triesFor, type Deps } from "./send.ts";
 import type { Doc } from "./store.ts";
 import { morningList } from "./views.ts";
 
@@ -13,8 +13,11 @@ const STATE = "slackState/sync";
 /** One send makes five calls. With these limits a run makes 45 at most, of the 50 allowed. */
 const SEND_LIMIT = 8;
 const PAGE = 200;
+/** After this many tries a task waits for the hourly check, and no longer holds the place. */
+const QUICK_TRIES = 3;
+/** The run that starts in these first minutes of an hour is the hourly check. */
+const HOURLY_MINUTES = 5;
 const OVERLAP_MS = 10 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** `owners` had these tasks before the first run, so they count as told. `from` is where the next run starts reading. */
 type State = { start: string; from: string; owners: Record<string, string> };
@@ -44,20 +47,19 @@ function wasTold(task: Task, record: Doc | null, owners: State["owners"]): boole
   return record.data.ownerId === task.ownerId && Boolean(record.data.ts);
 }
 
-async function findWaiting(deps: Deps, tasks: Task[], owners: State["owners"]): Promise<Waiting[]> {
+/** The tasks still to send, without those already tried `maxTries` times. */
+async function findWaiting(deps: Deps, tasks: Task[], owners: State["owners"], maxTries: number): Promise<Waiting[]> {
   const open = tasks.filter((task) => task.status === "open" && slackIdOf(deps.config.people, task.ownerId));
   const records = await deps.store.getMany(open.map((task) => sentPath(task.id)));
   return open
     .map((task, index) => ({ task, record: records[index] }))
-    .filter(({ task, record }) => !wasTold(task, record, owners));
+    .filter(({ task, record }) => !wasTold(task, record, owners) && triesFor(record, task.ownerId) < maxTries);
 }
-
-/** True when a message to this owner was started before, but is not known to be sent. */
-const wasTried = ({ task, record }: Waiting) => record?.data.ownerId === task.ownerId;
 
 /** The tasks to send in this run. Those that failed before go last, so they cannot hold up a new one. */
 function nextToSend(waiting: Waiting[], now: Date): Waiting[] {
   const free = waiting.filter(({ task, record }) => !record || isFree(record.data, task.ownerId, now));
+  const wasTried = ({ task, record }: Waiting) => triesFor(record, task.ownerId) > 0;
   return [...free.filter((item) => !wasTried(item)), ...free.filter(wasTried)].slice(0, SEND_LIMIT);
 }
 
@@ -69,9 +71,14 @@ async function giverId(deps: Deps, task: Task): Promise<string | undefined> {
 }
 
 async function giverNameOf(deps: Deps, task: Task): Promise<string> {
-  const id = await giverId(deps, task).catch((error) => logFailure("task giver", error));
-  // HQ signs "admin" when it does not know which admin it was.
-  return id && id !== "admin" ? nameOf(deps.config.people, personOf(id)) : "HQ";
+  try {
+    const id = await giverId(deps, task);
+    // HQ signs "admin" when it does not know which admin it was.
+    return id && id !== "admin" ? nameOf(deps.config.people, personOf(id)) : "HQ";
+  } catch (error) {
+    logFailure("task giver", error);
+    return "HQ";
+  }
 }
 
 /** True when the message went out. One failure must not stop the others. */
@@ -84,21 +91,25 @@ async function trySend(deps: Deps, { task, record }: Waiting): Promise<boolean> 
   }
 }
 
-/** `tasks` and `waiting` are ordered by when they last changed. */
-function nextFrom({ start, from }: State, tasks: Task[], waiting: Waiting[], now: Date): string {
-  const dayAgo = before(now, DAY_MS);
-  // A task that keeps failing holds the place for a day. One never tried holds it until it is.
-  const held = waiting.find((item) => !wasTried(item) || item.task.updatedAt >= dayAgo);
+/** Where the next run starts reading. `tasks` are ordered by when they last changed, and `held` is the oldest still waiting. */
+function nextFrom({ start, from }: State, tasks: Task[], held: Task | undefined, now: Date): string {
   const last = tasks.at(-1);
   let next = from;
-  if (held) next = held.task.updatedAt;
+  if (held) next = held.updatedAt;
   else if (last && tasks.length === PAGE) next = last.updatedAt;
   // A time ahead of the clock, or not a time at all, counts as now.
   else if (last) next = before(earlier(last.updatedAt, now.toISOString()), OVERLAP_MS);
   return later(start, earlier(next, before(now, OVERLAP_MS)));
 }
 
-/** Messages people about tasks given to them in HQ. Returns how many were sent. */
+async function changedTasks(deps: Deps, from: string): Promise<Task[]> {
+  return (await deps.store.query("tasks", [["updatedAt", "GREATER_THAN_OR_EQUAL", from]], "updatedAt", PAGE)).map(toTask);
+}
+
+/**
+ * Messages people about tasks given to them in HQ. Returns how many were sent.
+ * Once an hour it reads every open task, to find any that were saved with an older time or failed before.
+ */
 export async function syncFromHq(deps: Deps): Promise<number> {
   const found = await deps.store.get(STATE);
   if (!found) {
@@ -107,17 +118,19 @@ export async function syncFromHq(deps: Deps): Promise<number> {
   }
   const state: State = found.data;
   const now = deps.now();
-  const changed = await deps.store.query("tasks", [["updatedAt", "GREATER_THAN_OR_EQUAL", state.from]], "updatedAt", PAGE);
-  const tasks = changed.map(toTask);
-  const waiting = await findWaiting(deps, tasks, state.owners);
+  const hourly = now.getUTCMinutes() < HOURLY_MINUTES;
+  const tasks = hourly ? await openTasks(deps) : await changedTasks(deps, state.from);
+  const waiting = await findWaiting(deps, tasks, state.owners, hourly ? MAX_TRIES : QUICK_TRIES);
 
   const sent = new Set<Waiting>();
   for (const item of nextToSend(waiting, now)) {
     if (await trySend(deps, item)) sent.add(item);
   }
 
-  const left = waiting.filter((item) => !sent.has(item));
-  const from = nextFrom(state, tasks, left, now);
+  if (hourly) return sent.size;
+
+  const held = waiting.find((item) => !sent.has(item))?.task;
+  const from = nextFrom(state, tasks, held, now);
   // A conflict means another run saved its place, which is as good.
   if (from !== state.from) await deps.store.commit([{ path: STATE, patch: { from }, version: found.version }]);
   return sent.size;

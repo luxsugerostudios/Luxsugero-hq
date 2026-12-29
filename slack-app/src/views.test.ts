@@ -133,6 +133,12 @@ describe("taskMessage", () => {
     assert.match(shown((taskMessage(task({ dueDate: null, brand: null }), "Abhay", "new") as any).blocks), /\nNo due date\n/);
   });
 
+  it("reads an impossible due date as none", () => {
+    for (const dueDate of ["2026-13-01", "2026-02-31", "soon"]) {
+      assert.match(shown(taskMessage(task({ dueDate }), "Sample Head", "new").blocks as any[]), /No due date/);
+    }
+  });
+
   it("escapes Slack markup in the title", () => {
     const message: any = taskMessage(task({ title: "Price < cost & <!channel>" }), "Abhay", "new");
     const safe = "Price &lt; cost &amp; &lt;!channel&gt;";
@@ -166,6 +172,11 @@ describe("requestMessage", () => {
     const message: any = requestMessage("r1", { ...item, dueDate: null }, "Sample", "new");
     assert.deepEqual(labels(message), []);
     assert.match(shown(message.blocks), /No due date/);
+  });
+
+  it("has no Accept button with an impossible date", () => {
+    const item = { title: "Sample", dueDate: "2026-13-01", brand: null, createdAt: "2026-12-29T04:00:00.000Z" } as InboxItem;
+    assert.deepEqual(labels(requestMessage("r1", item, "Sample Head", "new")), []);
   });
 
   it("has no button once accepted", () => {
@@ -204,6 +215,16 @@ describe("morningList", () => {
       due("b", today, { status: "done" }),
       due("c", "2026-12-01", { status: "done", dropped: true }),
     ]), null);
+  });
+
+  it("lists a task with an impossible date as having none", () => {
+    const list = [
+      task({ title: "Bad", dueDate: "2026-13-01", givenDate: "2026-12-28" }),
+      task({ title: "Old bad", dueDate: "2025-02-31", givenDate: "2026-12-01" }),
+      task({ title: "Good", dueDate: today }),
+    ];
+    const text = shown(morningList(list, "mayank", today)!);
+    for (const line of ["Bad\nNo due date", "Old bad\nLate, no due date", "Good\nDue today"]) assert.ok(text.includes(line), text);
   });
 
   it("shows 20 late tasks and counts the rest", () => {

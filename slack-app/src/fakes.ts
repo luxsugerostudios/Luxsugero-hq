@@ -112,6 +112,8 @@ export function setup() {
   const waiting: Promise<unknown>[] = [];
   const failing = new Set<string>();
   const failingOnce = new Set<string>();
+  /** What Slack answers when it fails. "unreachable" means it may have worked. */
+  const slackError = { text: "channel_not_found" };
   const clock = { now: new Date("2026-12-29T04:00:00.000Z") }; // a Tuesday
   const deps: Deps = {
     config,
@@ -120,7 +122,7 @@ export function setup() {
     later: (work) => void waiting.push(work),
     slack: async (method, body: any) => {
       calls.push({ method, body });
-      if (failingOnce.delete(method) || failing.has(method)) throw new SlackError("unreachable");
+      if (failingOnce.delete(method) || failing.has(method)) throw new SlackError(slackError.text);
       if (method === "chat.postMessage") return { ok: true, channel: `D-${body.channel}`, ts: `1800000000.00000${calls.length}` };
       return { ok: true, view: { id: "V-opened" } };
     },
@@ -130,6 +132,7 @@ export function setup() {
     calls,
     failing,
     failingOnce,
+    slackError,
     clock,
     deps,
     /** Waits for everything given to `later`, including what that work adds. */

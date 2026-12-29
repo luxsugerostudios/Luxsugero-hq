@@ -1,7 +1,7 @@
 const MAX_AGE_SECONDS = 300;
 const TIME_LIMIT_MS = 2000;
 
-/** Slack said no, or did not answer. The message is Slack's `error` text. */
+/** Slack said no, or did not answer. The message is Slack's `error` text. "unreachable" means the call may have worked. */
 export class SlackError extends Error {}
 
 /** True when Slack signed this request within the last five minutes. */
@@ -30,6 +30,7 @@ export async function slackCall(
   method: string,
   body: object,
   fetchFn: typeof fetch = fetch,
+  timeLimitMs = TIME_LIMIT_MS,
 ): Promise<any> {
   let status: number;
   let answer: any;
@@ -38,13 +39,15 @@ export async function slackCall(
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIME_LIMIT_MS),
+      signal: AbortSignal.timeout(timeLimitMs),
     });
     status = response.status;
     answer = await response.json().catch(() => null);
   } catch {
     throw new SlackError("unreachable");
   }
+  // Slack took the call, but its answer was cut off.
+  if (!answer && status === 200) throw new SlackError("unreachable");
   if (!answer?.ok) throw new SlackError(answer?.error ?? `http_${status}`);
   return answer;
 }
