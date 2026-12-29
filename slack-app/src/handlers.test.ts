@@ -335,9 +335,11 @@ describe("Create", () => {
     context.mock.timers.enable({ apis: ["setTimeout"] });
     let answered = false;
     const answer = create(t, "UHARI").finally(() => (answered = true));
-    // The signature check runs outside this thread, so wait for the form to reach the store.
     const wait = () => new Promise((resolve) => setImmediate(resolve));
-    for (let turn = 0; turn < 50; turn++) await wait();
+    // The signature check runs outside this thread and can take any time, so wait for the store itself.
+    await t.store.reached;
+    // One more turn, so the time limit is set before the clock moves.
+    await wait();
     context.mock.timers.tick(2499);
     await wait();
     assert.equal(answered, false);

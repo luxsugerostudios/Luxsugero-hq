@@ -29,6 +29,9 @@ export class FakeStore {
   requests = 0;
   down = false;
   hang = false;
+  private reach = () => {};
+  /** Settles once a call is left hanging. Declared after `reach`, which it sets. */
+  readonly reached = new Promise<void>((resolve) => (this.reach = resolve));
   /** Paths that cannot be read. */
   broken = new Set<string>();
   /** Runs once, just before the next commit, as another writer would. */
@@ -53,7 +56,10 @@ export class FakeStore {
 
   private async answer() {
     this.requests++;
-    if (this.hang) await new Promise(() => {});
+    if (this.hang) {
+      this.reach();
+      await new Promise(() => {});
+    }
     await Promise.resolve();
     if (this.down) throw new StoreDown("down");
   }
