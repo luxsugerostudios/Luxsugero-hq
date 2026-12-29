@@ -264,7 +264,23 @@ describe("many tasks", () => {
     for (const minute of [0, 5, 10, 15, 20]) sent.push(await run(t, 2 * DAY + minute));
     assert.deepEqual(sent, [5, 5, 5, 5, 0]);
     assert.deepEqual(sentNames(t), numbered(20));
-    assert.equal(state(t).from, at(110));
+    // An hour before the last run that found something, not all the way back to the last task.
+    assert.equal(state(t).from, at(2 * DAY + 15 - 60));
+  });
+
+  it("does not read a big change again all day", async () => {
+    const t = await started();
+    for (const id of numbered(100)) save(t, id, 1, { status: "done" });
+    let read = 0;
+    const query = t.store.query.bind(t.store);
+    t.store.query = async (...args) => {
+      const found = await query(...args);
+      read += found.length;
+      return found;
+    };
+    for (let minute = 5; minute < DAY; minute += 5) await run(t, minute);
+    // Each run of the first hour or so, then never again.
+    assert.ok(read <= 100 * 14, String(read));
   });
 
   it("reads on from the end of a full page", async () => {
@@ -440,6 +456,40 @@ describe("tasks finished in HQ", () => {
     save(t, "a", 16);
     assert.equal(await run(t, 20), 1);
     assert.deepEqual(sentNames(t), ["a", "a"]);
+  });
+
+  it("tries again when Slack is busy, but not for ever", async () => {
+    const t = await sentOnce();
+    save(t, "a", 6, { status: "done" });
+    t.slackError.text = "unreachable";
+    t.failingOnce.add("chat.update");
+    assert.equal(await run(t, 10), 0);
+    assert.equal(await run(t, 15), 1);
+    assert.equal(t.store.data("slackTasks/a").ts, null);
+
+    save(t, "a", 16);
+    await run(t, 20);
+    save(t, "a", 21, { status: "done" });
+    t.failing.add("chat.update");
+    for (let minute = 25; minute < 300; minute += 5) await run(t, minute);
+    assert.equal(t.called("chat.update").length, 2 + 9);
+    assert.equal(t.store.data("slackTasks/a").ts, null);
+  });
+
+  it("does not skip one that changed just after a full page with one time", async () => {
+    const t = await started();
+    save(t, "a", 1);
+    await run(t, 5);
+    for (let index = 0; index < 200; index++) save(t, `old${index}`, 10, { status: "done" });
+    save(t, "a", 11, { status: "done" });
+    for (const id of numbered(7)) save(t, id, 12);
+    const before = t.store.requests + t.calls.length;
+    assert.equal(await run(t, 30), 5);
+    assert.ok(t.store.requests + t.calls.length - before + 1 <= LIMIT + 1);
+    await run(t, 35);
+    await run(t, 40);
+    assert.equal(t.called("chat.update").length, 1);
+    assert.equal(posts(t).length, 1 + 7);
   });
 
   it("says closed for a task that was dropped", async () => {

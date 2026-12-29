@@ -305,6 +305,8 @@ test("accepting saves the task and closes the request together", async () => {
   await assert.rejects(accept(db, "accepted-again", "debo"));
   await env.withSecurityRulesDisabled((context) => updateDoc(doc(context.firestore(), "inbox/in-debo"), { status: "new" }));
   await assertSucceeds(accept(authed(FOUNDER).firestore(), "converted", "mayank", { taskId: "converted" }));
+  await env.withSecurityRulesDisabled((context) => updateDoc(doc(context.firestore(), "inbox/in-debo"), { status: "new", taskId: null }));
+  await assertSucceeds(accept(authed(HARI).firestore(), "by-admin", "mayank", { taskId: "by-admin" }));
 });
 
 test("a tagged member can accept a request into their own task", async () => {

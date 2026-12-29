@@ -3,7 +3,7 @@ import { kolkataDay } from "../../src/lib/dates.ts";
 import { personOf } from "../../src/lib/proof.ts";
 import type { InboxItem, Task } from "../../src/lib/types.ts";
 import { finishMessage, logFailure, nameOf, refreshTask, sendRequest, sendStuckNote, sendTask, sentWrite, showAccepted, slackIdOf, tell, type Deps, type Place } from "./send.ts";
-import { verifySlack } from "./slack.ts";
+import { SlackError, verifySlack } from "./slack.ts";
 import { StoreDown, type Write } from "./store.ts";
 import { cleanText, cleanTyped, cutText, draftFrom } from "./text.ts";
 import { doneForm, formErrors, NOTE_LIMIT, noticeView, readForm, stuckForm, taskForm, taskMessage } from "./views.ts";
@@ -24,6 +24,7 @@ const NOBODY_TOLD = "Saved in HQ, but nobody was told. Tell someone yourself.";
 const notSent = (name: string) => `Saved in HQ, but the message to ${name} was not sent. Tell them yourself.`;
 const NOTE_SAVED = "Your first note was already saved. To add more, close this form and press I'm stuck again.";
 const NOT_OPENED = "The form did not open. Try again.";
+const MAYBE_OPENED = "Slack was slow. If the form did not open, try again.";
 const NO_TASK = "Close this form and press the button again.";
 const notSaved = (next: string) => `HQ did not answer, so this may not be saved. ${next}`;
 
@@ -122,7 +123,8 @@ async function openForm(deps: Deps, actor: Actor, payload: any, view: object): P
     return (await deps.slack("views.open", { trigger_id: payload.trigger_id, view })).view.id;
   } catch (error) {
     logFailure("open form", error);
-    await tell(deps, actor.slackId, NOT_OPENED);
+    const unsure = error instanceof SlackError && error.message === "unreachable";
+    await tell(deps, actor.slackId, unsure ? MAYBE_OPENED : NOT_OPENED);
     return null;
   }
 }

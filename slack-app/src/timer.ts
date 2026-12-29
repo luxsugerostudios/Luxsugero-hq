@@ -18,6 +18,8 @@ const QUICK_TRIES = 3;
 /** The run that starts in these first minutes of an hour is the hourly check. */
 const HOURLY_MINUTES = 5;
 const OVERLAP_MS = 10 * 60 * 1000;
+/** The furthest back a run reads when nothing is waiting, so a big change is not read all day. */
+const LOOK_BACK_MS = 60 * 60 * 1000;
 /** Slack refuses a form long before this, so its record is no longer needed. */
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const REMOVE_LIMIT = 200;
@@ -147,12 +149,13 @@ async function tryJob({ label, run }: Job): Promise<boolean> {
 function nextFrom({ from }: State, tasks: Task[], held: Task | undefined, now: Date): string {
   const last = tasks.at(-1);
   let next = from;
-  if (held) next = held.updatedAt;
-  // The space sorts just after this time, so the next run goes past it.
-  else if (last && isJammed(tasks)) next = `${last.updatedAt} `;
+  // The space sorts just after this time, so the next run goes past it. Finished tasks behind the page are not looked for.
+  const past = last && isJammed(tasks) ? `${last.updatedAt} ` : null;
+  if (held) next = past ? earlier(held.updatedAt, past) : held.updatedAt;
+  else if (past) next = past;
   else if (last && tasks.length === PAGE) next = last.updatedAt;
   // A time ahead of the clock, or not a time at all, counts as now.
-  else if (last) next = before(earlier(last.updatedAt, now.toISOString()), OVERLAP_MS);
+  else if (last) next = later(before(earlier(last.updatedAt, now.toISOString()), OVERLAP_MS), before(now, LOOK_BACK_MS));
   // Going back would read a jammed page for ever.
   return later(from, earlier(next, before(now, OVERLAP_MS)));
 }

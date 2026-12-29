@@ -229,6 +229,11 @@ describe("opening the form", () => {
     assert.deepEqual(told.map((body) => body.channel), ["UMAY", "UMAY", "UHARI"]);
     assert.ok(told.every((body) => body.text === NOT_OPENED));
     assert.deepEqual(logged, Array(3).fill("open form: SlackError (channel_not_found)"));
+
+    // It may have opened after all.
+    t.slackError.text = "unreachable";
+    await press(t, "UMAY", "task_done", "t1");
+    assert.equal(t.called("chat.postMessage").at(-1).text, "Slack was slow. If the form did not open, try again.");
   });
 
   it("makes a task from a message, with a link back", async () => {

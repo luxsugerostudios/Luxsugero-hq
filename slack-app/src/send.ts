@@ -87,11 +87,11 @@ async function claim(deps: Deps, path: string, ownerId: string, giverName: strin
 }
 
 /** Changes a message's record, if there is one and `applies` says so. Tries twice, as HQ can be busy. */
-async function updateRecord(deps: Deps, path: string, applies: (sent: Sent) => boolean, patch: Partial<Sent>): Promise<void> {
+async function updateRecord(deps: Deps, path: string, applies: (sent: Sent) => boolean, change: (sent: Sent) => Partial<Sent>): Promise<void> {
   const attempt = async () => {
     const found = await deps.store.get(path);
     if (!found || !applies(found.data)) return "ok";
-    return deps.store.commit([{ path, patch, version: found.version }]);
+    return deps.store.commit([{ path, patch: change(found.data), version: found.version }]);
   };
   try {
     if ((await attempt().catch(() => "conflict")) === "ok") return;
@@ -105,7 +105,7 @@ async function updateRecord(deps: Deps, path: string, applies: (sent: Sent) => b
 /** Changes this run's claim, unless someone else has taken it since. */
 function updateClaim(deps: Deps, path: string, mine: Sent, patch: Partial<Sent>): Promise<void> {
   const isMine = (sent: Sent) => sent.ownerId === mine.ownerId && sent.claimedAt === mine.claimedAt;
-  return updateRecord(deps, path, isMine, patch);
+  return updateRecord(deps, path, isMine, () => patch);
 }
 
 /** Lets a failed message be tried again, and counts one that may have arrived as more tries. */
@@ -179,13 +179,27 @@ export async function refreshTask(deps: Deps, task: Task, state: "doing" | "done
   await deps.slack("chat.update", { channel: place.channel, ts: place.ts, ...message });
 }
 
-/** Shows a task as done, then releases its record, so the timer sends it again if it is reopened. */
+/** A record whose message can be sent again. */
+const FREE: Partial<Sent> = { claimedAt: RELEASED, channel: null, ts: null, tries: 0 };
+
+/** Slack was busy or did not answer, so the same call can work later. */
+const isPassing = (error: unknown) => error instanceof SlackError && /^(unreachable|ratelimited|http_\d+)$/.test(error.message);
+
+/**
+ * Shows a task as done, then releases its record, so the timer sends it again if it is reopened.
+ * When Slack is only busy the record stays, and the timer tries again, up to MAX_TRIES.
+ */
 export async function finishMessage(deps: Deps, task: Task, place: Place): Promise<void> {
+  // Another owner's message is not this one's to release.
+  const isTheirs = (sent: Sent) => sent.ownerId === task.ownerId;
+  const path = sentPath(task.id);
+  const free = () => updateRecord(deps, path, isTheirs, () => FREE);
   try {
     await refreshTask(deps, task, "done", place);
-  } finally {
-    // Another owner's message is not this one's to release.
-    const isTheirs = (sent: Sent) => sent.ownerId === task.ownerId;
-    await updateRecord(deps, sentPath(task.id), isTheirs, { claimedAt: RELEASED, channel: null, ts: null, tries: 0 });
+  } catch (error) {
+    if (!isPassing(error)) await free();
+    else await updateRecord(deps, path, isTheirs, (sent) => (sent.tries + 1 < MAX_TRIES ? { tries: sent.tries + 1 } : FREE));
+    throw error;
   }
+  await free();
 }
