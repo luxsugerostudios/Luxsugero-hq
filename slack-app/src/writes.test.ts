@@ -220,9 +220,9 @@ describe("finishTask", () => {
 
 describe("stuckNote", () => {
   it("writes only a history event, cleaned", () => {
-    const writes = stuckNote(task(), "abhay", "waiting on @studio", now);
-    assert.equal(writes.length, 1);
-    assert.match(writes[0].path, /^tasks\/t1\/history\/t1-/);
-    assert.deepEqual(data(writes[0]), { personId: "founder", action: "stuck", summary: "Stuck: waiting on studio", at: now });
+    const write = stuckNote(task(), "abhay", "waiting on @studio", "V1", now);
+    assert.equal(write.path, "tasks/t1/history/t1-stuck-V1");
+    assert.equal(write.mustExist, false);
+    assert.deepEqual(data(write), { personId: "founder", action: "stuck", summary: "Stuck: waiting on studio", at: now });
   });
 });

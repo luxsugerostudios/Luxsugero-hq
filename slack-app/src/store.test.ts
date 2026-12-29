@@ -102,7 +102,7 @@ test("values survive a round trip", async () => {
   };
   let saved: object = {};
   const { fetchFn } = fake((call) => {
-    if (call.method === "GET") return [200, found("tasks/t1", saved)];
+    if (call.url.endsWith(":batchGet")) return [200, [{ found: found("tasks/t1", saved) }]];
     saved = call.body.writes[0].update.fields;
     return [200, {}];
   });
@@ -158,9 +158,34 @@ test("a failed precondition is a conflict", async () => {
 });
 
 test("get returns null for a missing document", async () => {
-  const { fetchFn, calls } = fake(() => [404, { error: { status: "NOT_FOUND" } }]);
+  const { fetchFn, calls } = fake(() => [200, [{ missing: `${ROOT}/tasks/a b` }]]);
   assert.equal(await new Store(google, fetchFn).get("tasks/a b"), null);
-  assert.equal(calls[0].url, `${API}/tasks/a%20b`);
+  assert.deepEqual(calls[0].body, { documents: [`${ROOT}/tasks/a b`] });
+});
+
+test("a wrong project is an error, not a missing document", async () => {
+  const { fetchFn } = fake(() => [404, { error: { status: "NOT_FOUND" } }]);
+  await assert.rejects(new Store(google, fetchFn).get("tasks/a"), { message: "getMany: http 404" });
+});
+
+test("removes a document, and finds old ones", async () => {
+  const { fetchFn, calls } = fake((call) => [200, call.url.endsWith(":commit") ? {} : []]);
+  const store = new Store(google, fetchFn);
+  assert.equal(await store.commit([{ path: "slackState/a", remove: true }]), "ok");
+  assert.deepEqual(calls[0].body.writes, [{ delete: `${ROOT}/slackState/a` }]);
+  await store.query("slackState", [["at", "LESS_THAN", "2026"]]);
+  assert.equal(calls[1].body.structuredQuery.where.fieldFilter.op, "LESS_THAN");
+});
+
+test("refuses values and paths it cannot save as they are", async () => {
+  const { fetchFn, calls } = fake();
+  const store = new Store(google, fetchFn);
+  for (const value of [new Date(0), NaN, Infinity, [undefined]]) {
+    await assert.rejects(store.commit([{ path: "tasks/a", set: { value } }]), TypeError);
+  }
+  await assert.rejects(store.commit([{ path: "tasks/", set: {} }]), TypeError);
+  await assert.rejects(store.get("tasks//a"), TypeError);
+  assert.equal(calls.length, 0);
 });
 
 test("getMany reads in one call and keeps the order asked for", async () => {

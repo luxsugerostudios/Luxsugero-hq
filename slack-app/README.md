@@ -105,8 +105,8 @@ If a name is listed under `missing`, that secret is not there or cannot be read.
 - `/task` opens a form. So does "Make this a task", in a message's menu.
 - A task you give yourself is saved straight away. Abhay, Hari Om and Shrishti can also give tasks to others. Anyone else's task for another person goes to HQ as a request, and that person accepts it.
 - Start, Done and I'm stuck work only for the person the task is with. Anyone else who presses them is told who has the task now, and nothing changes. Abhay, Hari Om and Shrishti can still change any task in HQ.
-- A task finished in Slack and reopened in HQ is sent to its owner again, with new buttons.
-- Requests raised in HQ are not sent to Slack in this version. Accept them in HQ.
+- When a task is finished in HQ, its Slack message shows that within a few minutes. A finished task that is reopened is sent to its owner again, with new buttons.
+- Requests raised in HQ are sent to everyone tagged who is listed in `SLACK_TEAM`, except whoever raised it. The first to accept gets the task. Without a due date a request has no Accept button, so accept it in HQ. Requests from before you switched the app on are not sent.
 - Tasks given in HQ are sent to their owner within a few minutes, if the owner is listed in `SLACK_TEAM`. Tasks that were already there when you switched the app on are not sent one by one.
 - Each person listed in `SLACK_TEAM` who has open tasks gets a short list at 9:00 AM India time, Monday to Saturday.
 
@@ -118,7 +118,7 @@ If a name is listed under `missing`, that secret is not there or cannot be read.
 4. In Cloudflare, replace the whole `SLACK_TEAM` secret with the new text, and save.
 5. Check `/health`. If it lists `SLACK_TEAM`, paste the previous text back at once. Until then the app stops for everyone.
 
-Open tasks given to them in HQ since you switched the app on arrive within about an hour. The app sends at most 8 such messages an hour, so a long list takes longer. Older tasks are not sent one by one.
+Open tasks and requests given to them in HQ since you switched the app on arrive within about an hour. The app sends at most 5 such messages an hour, so a long list takes longer. Older tasks are not sent one by one.
 
 To remove a person, delete their line and save it the same way.
 
@@ -140,7 +140,7 @@ To switch it back on, undo what you did. If you reinstalled the Slack app or mad
 - `attachments`: the proof link when a task is done.
 - `tasks/history`: who did what, including "stuck" notes.
 - `slackTasks`: which messages were sent, so none goes twice.
-- `slackState`: its own notes, such as where it last read up to.
+- `slackState`: its own notes, such as where it last read up to. Notes about forms and morning lists are removed after 30 days.
 
 Only this app uses `slackTasks` and `slackState`.
 

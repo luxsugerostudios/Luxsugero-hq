@@ -54,6 +54,24 @@ test("changing a missing document conflicts", async () => {
   assert.equal(await store.get("tasks/gone"), null);
 });
 
+test("changing a document that was removed since it was read conflicts", async () => {
+  await store.commit([{ path: "tasks/a", set: task("open") }]);
+  const { version } = await store.get("tasks/a");
+  assert.equal(await store.commit([{ path: "tasks/a", remove: true }]), "ok");
+  assert.equal(await store.commit([{ path: "tasks/a", patch: { title: "x" }, version }]), "conflict");
+  assert.equal(await store.get("tasks/a"), null);
+});
+
+test("a query finds old records only by a field they have", async () => {
+  await store.commit([
+    { path: "slackState/old", set: { at: "2026-01-01" } },
+    { path: "slackState/new", set: { at: "2026-12-01" } },
+    { path: "slackState/sync", set: { from: "2026-01-01" } },
+  ]);
+  const old = await store.query("slackState", [["at", "LESS_THAN", "2026-06-01"]], "at", 10);
+  assert.deepEqual(old.map((row) => row.id), ["old"]);
+});
+
 test("a query returns only open tasks, and reaches history", async () => {
   await store.commit([
     { path: "tasks/a", set: task("open") },

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { before, beforeEach, after } from "node:test";
 import {
@@ -13,6 +14,7 @@ import {
   getDoc,
   getDocs,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -289,6 +291,20 @@ test("members create main-bucket requests and update only status, response, and 
   await assertFails(updateDoc(doc(db, "inbox/in-debo"), { assignees: ["mayank"] }));
   await assertFails(deleteDoc(doc(db, "inbox/in-debo")));
   await assertFails(setDoc(doc(db, "inbox/mail"), inbox({ details: "ping a@b.co" })));
+});
+
+test("accepting saves the task and closes the request together", async () => {
+  const accept = (db, taskId, ownerId, link = {}) => runTransaction(db, async (transaction) => {
+    const request = doc(db, "inbox/in-debo");
+    assert.equal((await transaction.get(request)).data().status, "new");
+    transaction.set(doc(db, `tasks/${taskId}`), task(taskId, ownerId, { inboxId: "in-debo" }));
+    transaction.update(request, { status: "picked_up", ...link, updatedAt: STAMP });
+  });
+  const db = authed(DEBO).firestore();
+  await assertSucceeds(accept(db, "accepted", "debo"));
+  await assert.rejects(accept(db, "accepted-again", "debo"));
+  await env.withSecurityRulesDisabled((context) => updateDoc(doc(context.firestore(), "inbox/in-debo"), { status: "new" }));
+  await assertSucceeds(accept(authed(FOUNDER).firestore(), "converted", "mayank", { taskId: "converted" }));
 });
 
 test("a tagged member can accept a request into their own task", async () => {

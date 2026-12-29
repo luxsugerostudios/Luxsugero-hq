@@ -12,6 +12,8 @@ import { syncFromHq } from "./timer.ts";
 const NOT_LINKED = "Ask Hari Om to add you to HQ in Slack.";
 const NOT_SAVED = "HQ did not answer, so this may not be saved. Press Create again. It will not make two.";
 const CHANGED = "This task changed in HQ. Try again.";
+const SEND_AGAIN = "HQ did not answer, so this may not be saved. Press Send again. It will not send two.";
+const NOT_OPENED = "The form did not open. Try again.";
 const CLOSED = "This task is already closed.";
 const FOLDER = "https://drive.google.com/drive/folders/sample-folder-1";
 const PROOF = "https://example.com/work/banner";
@@ -213,6 +215,20 @@ describe("opening the form", () => {
     const response = await command(t, "secret plan");
     assert.equal(((await response.json()) as any).text, "The form did not open. Try again.");
     assert.deepEqual(logged, ["open form: SlackError (channel_not_found)"]);
+  });
+
+  it("tells the person when a button or the message menu does not open its form", async () => {
+    const t = setup();
+    given(t);
+    t.failing.add("views.open");
+    await press(t, "UMAY", "task_done", "t1");
+    await press(t, "UMAY", "task_stuck", "t1");
+    await shortcut(t);
+    await t.settle();
+    const told = t.called("chat.postMessage");
+    assert.deepEqual(told.map((body) => body.channel), ["UMAY", "UMAY", "UHARI"]);
+    assert.ok(told.every((body) => body.text === NOT_OPENED));
+    assert.deepEqual(logged, Array(3).fill("open form: SlackError (channel_not_found)"));
   });
 
   it("makes a task from a message, with a link back", async () => {
@@ -425,19 +441,19 @@ describe("a form that is saved after its time ran out", () => {
     assert.deepEqual(logged, ["task_done: StoreDown (out of time)"]);
   });
 
-  it("sends a stuck note only when Send is pressed again", async (context) => {
+  it("still sends a stuck note, and only once when Send is pressed again", async (context) => {
     const t = setup();
     given(t);
     const slow = slowCommit(t, "tasks/");
     context.mock.timers.enable({ apis: ["setTimeout"] });
-    const text = "HQ did not answer, so this may not be saved. Press Send again.";
-    assert.deepEqual(await runOut(context, slow, stuck(t, "UMAY", "no photos")), errors({ line: text }));
+    assert.deepEqual(await runOut(context, slow, stuck(t, "UMAY", "no photos")), errors({ line: SEND_AGAIN }));
     slow.release();
     await t.settle();
-    assert.equal(t.calls.length, 0);
+    assert.deepEqual(t.called("chat.postMessage").map((body) => body.channel), ["USHRI"]);
     assert.deepEqual(await (await stuck(t, "UMAY", "no photos")).json(), CLEAR);
     await t.settle();
-    assert.deepEqual(t.called("chat.postMessage").map((body) => body.channel), ["USHRI"]);
+    assert.equal(t.called("chat.postMessage").length, 1);
+    assert.equal(t.store.paths("tasks/t1/history/").length, 2);
   });
 
   it("logs why it could not be saved", async () => {
@@ -632,7 +648,7 @@ describe("requests", () => {
     const [message] = t.called("chat.postMessage");
     assert.equal(message.channel, "UGAU");
     assert.deepEqual(buttons(message), ["Accept"]);
-    assert.equal(t.store.data("slackTasks/request-slack-V1").channel, "D-UGAU");
+    assert.equal(t.store.data("slackTasks/request-slack-V1-gaurav").channel, "D-UGAU");
   });
 
   it("saves a task for yourself straight away", async () => {
@@ -1231,8 +1247,35 @@ describe("I'm stuck", () => {
   it("does not read the request when the giver is known", async () => {
     const t = setup();
     given(t, { inboxId: "r1" });
+    t.store.broken.add("inbox/r1");
     await stuck(t, "UMAY", "no photos");
-    assert.equal(t.store.reads, 2);
+    await t.settle();
+    // A read that failed would be logged.
+    assert.deepEqual(logged, []);
+  });
+
+  it("logs and sends once when two submits race", async () => {
+    const t = setup();
+    given(t);
+    const answers = await Promise.all([stuck(t, "UMAY", "no photos"), stuck(t, "UMAY", "no photos")]);
+    for (const answer of answers) assert.deepEqual(await answer.json(), CLEAR);
+    await t.settle();
+    assert.equal(t.called("chat.postMessage").length, 1);
+    assert.equal(t.store.paths("tasks/t1/history/").length, 2);
+  });
+
+  it("keeps the first note, and says so, when it was edited and sent again", async () => {
+    const t = setup();
+    given(t);
+    await stuck(t, "UMAY", "no photos");
+    await t.settle();
+    // The task can be closed by then.
+    t.store.patch("tasks/t1", { status: "done" });
+    const text = "Your first note was already saved. To add more, close this form and press I'm stuck again.";
+    assert.deepEqual(await (await stuck(t, "UMAY", "no video")).json(), errors({ line: text }));
+    await t.settle();
+    assert.equal(t.called("chat.postMessage").length, 1);
+    assert.equal(t.store.data("tasks/t1/history/t1-stuck-V1").summary, "Stuck: no photos");
   });
 
   it("does not say it was sent when nothing was logged", async () => {
@@ -1253,8 +1296,7 @@ describe("I'm stuck", () => {
     given(t, { status: "done" });
     assert.deepEqual(await (await stuck(t, "UMAY", "no photos")).json(), errors({ line: CLOSED }));
     t.store.down = true;
-    const text = "HQ did not answer, so this may not be saved. Press Send again.";
-    assert.deepEqual(await (await stuck(t, "UMAY", "no photos")).json(), errors({ line: text }));
+    assert.deepEqual(await (await stuck(t, "UMAY", "no photos")).json(), errors({ line: SEND_AGAIN }));
     await t.settle();
     assert.equal(t.calls.length + t.store.commits.length, 0);
   });

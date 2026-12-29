@@ -8,7 +8,8 @@ import { MORNING_CRON, sendMorningLists, SYNC_CRON, syncFromHq } from "./timer.t
 /** Five past the hour, so minutes 0 to 54 are normal runs and 55 to 59 are the hourly check. */
 const START = "2026-12-29T04:05:00.000Z";
 const DAY = 24 * 60;
-const LIMIT = 45;
+/** Leaves room for five records that must be written twice, as Cloudflare allows 50. */
+const LIMIT = 36;
 
 /** The time this many minutes after the first run. */
 const at = (minute: number) => new Date(Date.parse(START) + minute * 60_000).toISOString();
@@ -168,7 +169,7 @@ describe("tasks given in HQ", () => {
 });
 
 describe("many tasks", () => {
-  it("sends 20 new tasks eight at a time, each once, within the call limit", async () => {
+  it("sends 20 new tasks five at a time, each once, within the call limit", async () => {
     const t = await started();
     numbered(20).forEach((id, index) => {
       save(t, id, 1 + index / 60);
@@ -176,13 +177,13 @@ describe("many tasks", () => {
     });
     const used: number[] = [];
     const sent: number[] = [];
-    for (const minute of [30, 35, 40, 45]) {
+    for (const minute of [30, 35, 40, 45, 50]) {
       const before = t.store.requests + t.calls.length;
       sent.push(await run(t, minute));
       // One more for the Google sign-in.
       used.push(t.store.requests + t.calls.length - before + 1);
     }
-    assert.deepEqual(sent, [8, 8, 4, 0]);
+    assert.deepEqual(sent, [5, 5, 5, 5, 0]);
     assert.deepEqual(sentNames(t), numbered(20));
     assert.equal(used[0], LIMIT);
     assert.ok(Math.max(...used) <= LIMIT, String(used));
@@ -194,23 +195,23 @@ describe("many tasks", () => {
     t.failing.add("chat.postMessage");
     const before = t.store.requests + t.calls.length;
     assert.equal(await run(t, 30), 0);
-    assert.equal(posts(t).length, 8);
+    assert.equal(posts(t).length, 5);
     assert.ok(t.store.requests + t.calls.length - before + 1 <= LIMIT);
   });
 
-  it("stays under 50 calls when two records have to be written again", async () => {
+  it("stays under 50 calls when every record has to be written again", async () => {
     const t = await started();
     for (const id of numbered(20)) save(t, id, 1);
     const commit = t.store.commit.bind(t.store);
-    const busy = new Set(["slackTasks/n0", "slackTasks/n1"]);
+    const busy = new Set(numbered(5).map((id) => `slackTasks/${id}`));
     t.store.commit = async (writes) => {
       if (!("patch" in writes[0]) || !busy.delete(writes[0].path)) return commit(writes);
       t.store.requests++;
       return "conflict";
     };
     const before = t.store.requests + t.calls.length;
-    assert.equal(await run(t, 30), 8);
-    assert.equal(t.store.requests + t.calls.length - before + 1, 49);
+    assert.equal(await run(t, 30), 5);
+    assert.equal(t.store.requests + t.calls.length - before + 1, 46);
     assert.deepEqual(logged, []);
   });
 
@@ -224,15 +225,15 @@ describe("many tasks", () => {
     assert.deepEqual(sentNames(t), ["n0", "n1", "n2", "n0"]);
   });
 
-  it("sends a new task before eight that keep failing", async () => {
+  it("sends a new task before five that keep failing", async () => {
     const t = await started();
-    for (const id of numbered(8)) save(t, id, 1);
+    for (const id of numbered(5)) save(t, id, 1);
     t.failing.add("chat.postMessage");
     await run(t, 5);
     t.failing.clear();
     save(t, "new", 6);
-    assert.equal(await run(t, 10), 8);
-    assert.equal(sentNames(t)[8], "new");
+    assert.equal(await run(t, 10), 5);
+    assert.equal(sentNames(t)[5], "new");
     assert.equal(await run(t, 15), 1);
   });
 
@@ -260,8 +261,8 @@ describe("many tasks", () => {
     numbered(20).forEach((id, index) => save(t, id, 30 + index));
     save(t, "later", 120, { ownerId: "unassigned" });
     const sent: number[] = [];
-    for (const minute of [0, 5, 10, 15]) sent.push(await run(t, 2 * DAY + minute));
-    assert.deepEqual(sent, [8, 8, 4, 0]);
+    for (const minute of [0, 5, 10, 15, 20]) sent.push(await run(t, 2 * DAY + minute));
+    assert.deepEqual(sent, [5, 5, 5, 5, 0]);
     assert.deepEqual(sentNames(t), numbered(20));
     assert.equal(state(t).from, at(110));
   });
@@ -298,9 +299,9 @@ describe("tasks that cannot be sent", () => {
     assert.deepEqual(logged, Array(3).fill("send task: TypeError"));
   });
 
-  it("sends a good ninth task after eight broken ones", async () => {
+  it("sends a good sixth task after five broken ones", async () => {
     const t = await started();
-    for (const id of numbered(8)) save(t, id, 1, broken);
+    for (const id of numbered(5)) save(t, id, 1, broken);
     save(t, "good", 2);
     assert.equal(await run(t, 5), 0);
     assert.equal(await run(t, 10), 1);
@@ -359,9 +360,12 @@ describe("the hourly check", () => {
     const t = await started();
     for (let index = 0; index < 205; index++) save(t, `old${index}`, 1, { status: "done" });
     save(t, "a", 1);
-    assert.equal(await run(t, 30), 0);
-    assert.equal(await run(t, 35), 0);
-    assert.equal(await run(t, 55), 1);
+    assert.equal(await run(t, 30), 1);
+    // The next runs go past that page.
+    save(t, "b", 34);
+    assert.equal(await run(t, 35), 1);
+    assert.ok(state(t).from > at(1));
+    assert.equal(await run(t, 40), 0);
   });
 
   it("says nothing about tasks from before the first run", async () => {
@@ -374,8 +378,8 @@ describe("the hourly check", () => {
     const t = await started();
     for (const id of numbered(20)) save(t, id, 1);
     const before = t.store.requests + t.calls.length;
-    assert.equal(await run(t, 55), 8);
-    assert.equal(t.store.requests + t.calls.length - before + 1, 44);
+    assert.equal(await run(t, 55), 5);
+    assert.ok(t.store.requests + t.calls.length - before + 1 <= LIMIT);
   });
 });
 
@@ -402,7 +406,7 @@ describe("two runs at once", () => {
     assert.equal(await run(t, 85), 1);
   });
 
-  it("does not count tasks being sent elsewhere towards its eight", async () => {
+  it("does not count tasks being sent elsewhere towards its five", async () => {
     const t = await started();
     const claim = { ownerId: "mayank", giverName: "HQ", claimedAt: at(4), channel: null, ts: null, tries: 1 };
     for (const id of numbered(9)) {
@@ -412,6 +416,101 @@ describe("two runs at once", () => {
     t.store.patch("slackTasks/n8", { claimedAt: new Date(0).toISOString() });
     assert.equal(await run(t, 5), 1);
     assert.deepEqual(sentNames(t), ["n8"]);
+  });
+});
+
+describe("tasks finished in HQ", () => {
+  async function sentOnce() {
+    const t = await started();
+    save(t, "a", 1);
+    await run(t, 5);
+    return t;
+  }
+
+  it("shows the message as done, and sends new buttons when the task is reopened", async () => {
+    const t = await sentOnce();
+    save(t, "a", 6, { status: "done" });
+    assert.equal(await run(t, 10), 1);
+    const [update] = t.called("chat.update");
+    assert.equal(update.channel, "D-UMAY");
+    assert.ok(JSON.stringify(update.blocks).includes("This task is done."));
+    assert.ok(!JSON.stringify(update.blocks).includes("task_start"));
+    assert.equal(await run(t, 15), 0);
+
+    save(t, "a", 16);
+    assert.equal(await run(t, 20), 1);
+    assert.deepEqual(sentNames(t), ["a", "a"]);
+  });
+
+  it("says closed for a task that was dropped", async () => {
+    const t = await sentOnce();
+    save(t, "a", 6, { status: "done", dropped: true });
+    await run(t, 10);
+    assert.ok(JSON.stringify(t.called("chat.update")[0].blocks).includes("This task is closed."));
+  });
+
+  it("still sends new buttons later when the old message is gone", async () => {
+    const t = await sentOnce();
+    save(t, "a", 6, { status: "done" });
+    t.failingOnce.add("chat.update");
+    await run(t, 10);
+    assert.deepEqual(logged, ["finish task: SlackError (channel_not_found)"]);
+    save(t, "a", 11);
+    assert.equal(await run(t, 15), 1);
+  });
+
+  it("sends nothing for a task finished while the run was working", async () => {
+    const t = await started();
+    save(t, "a", 1);
+    const getMany = t.store.getMany.bind(t.store);
+    t.store.getMany = async (paths) => {
+      const found = await getMany(paths);
+      t.store.patch("tasks/a", { status: "done" });
+      return found;
+    };
+    assert.equal(await run(t, 5), 0);
+    assert.equal(t.calls.length, 0);
+  });
+});
+
+describe("requests raised in HQ", () => {
+  function ask(t: Setup, id: string, minute: number, fields: object = {}) {
+    const data = {
+      title: `Sample ${id}`, details: "", raisedBy: "gaurav", assignees: ["mayank"], dueDate: "2027-01-01", brand: null,
+      status: "new", response: null, note: null, taskId: null, createdAt: at(minute), updatedAt: at(minute), ...fields,
+    };
+    t.store.put(`inbox/${id}`, data);
+  }
+
+  it("asks everyone tagged who is in Slack, once each", async () => {
+    const t = await started();
+    ask(t, "r", 1, { assignees: ["mayank", "shrishti", "gaurav", "some-agent", "mayank"] });
+    assert.equal(await run(t, 5), 2);
+    assert.deepEqual(receivers(t), ["UMAY", "USHRI"]);
+    assert.equal(posts(t)[0].text, "New request from Gaurav: Sample r");
+    assert.ok(JSON.stringify(posts(t)[0].blocks).includes("request_accept"));
+    assert.equal(await run(t, 10), 0);
+    assert.equal(await run(t, 55), 0);
+  });
+
+  it("asks nobody about one that is old, answered or already a task", async () => {
+    const t = await started((t) => ask(t, "old", -5));
+    ask(t, "done", 1, { status: "done" });
+    ask(t, "taken", 1, { taskId: "x" });
+    assert.equal(await run(t, 5), 0);
+    assert.equal(await run(t, 55), 0);
+  });
+
+  it("asks a newly tagged person, and tries a failed message again within the hour", async () => {
+    const t = await started();
+    ask(t, "r", 1);
+    t.failingOnce.add("chat.postMessage");
+    assert.equal(await run(t, 5), 0);
+    assert.deepEqual(logged, ["send request: SlackError (channel_not_found)"]);
+    assert.equal(await run(t, 55), 1);
+    ask(t, "r", 60, { assignees: ["shrishti"], createdAt: at(1) });
+    assert.equal(await run(t, 64), 1);
+    assert.deepEqual(receivers(t), ["UMAY", "UMAY", "USHRI"]);
   });
 });
 
@@ -498,6 +597,20 @@ describe("the morning list", () => {
   });
 });
 
+describe("old records", () => {
+  it("are removed after 30 days, but never where the timer last read", async () => {
+    const t = await started();
+    const old = at(-31 * DAY);
+    t.store.put("slackState/form-old", { path: "tasks/x", at: old });
+    t.store.put("slackState/form-new", { path: "tasks/y", at: at(-29 * DAY) });
+    t.store.put("slackState/stuck-old", { claimedAt: old });
+    t.store.patch("slackState/sync", { start: old, from: old });
+    t.store.put("slackTasks/a", { claimedAt: old });
+    await sendMorningLists(t.deps);
+    assert.deepEqual(t.store.paths("slack").sort(), ["slackState/form-new", "slackState/sync", "slackTasks/a"]);
+  });
+});
+
 describe("the Worker's timers", () => {
   const context = { waitUntil: () => {} };
   const requests: string[] = [];
@@ -514,6 +627,7 @@ describe("the Worker's timers", () => {
     if (url.endsWith(":runQuery")) return Response.json(rows);
     if (url.includes("slack.com")) return Response.json({ ok: true, channel: "D1", ts: "1.2" });
     if (url.endsWith(":commit")) return Response.json({});
+    if (url.endsWith(":batchGet")) return Response.json(JSON.parse(init.body).documents.map((missing: string) => ({ missing })));
     return Response.json({}, { status: 404 });
   }
 
@@ -542,9 +656,9 @@ describe("the Worker's timers", () => {
     assert.deepEqual(requests, []);
     assert.deepEqual(logged.splice(0), ["unknown timer: 0 0 * * *"]);
     await worker.scheduled({ cron: SYNC_CRON }, env, context);
-    assert.deepEqual(requests, ["POST token", "GET sync", "POST documents:runQuery", "POST documents:commit"]);
+    assert.deepEqual(requests, ["POST token", "POST documents:batchGet", "POST documents:runQuery", "POST documents:commit"]);
     await worker.scheduled({ cron: MORNING_CRON }, env, context);
-    assert.deepEqual(requests.slice(4), ["POST documents:runQuery"]);
+    assert.deepEqual(requests.slice(4), Array(3).fill("POST documents:runQuery"));
 
     down = true;
     await worker.scheduled({ cron: SYNC_CRON }, env, context);
@@ -558,8 +672,8 @@ describe("the Worker's timers", () => {
     rows = [{ document: { name: "documents/tasks/a", fields, updateTime: START } }];
     const waits = mock.method(AbortSignal, "timeout");
     await worker.scheduled({ cron: MORNING_CRON }, await secrets(), context);
-    assert.equal(requests.at(-1), "POST chat.postMessage");
-    assert.deepEqual(waits.mock.calls.at(-1)!.arguments, [10_000]);
+    assert.equal(requests.filter((request) => request === "POST chat.postMessage").length, 1);
+    assert.ok(waits.mock.calls.some((call) => call.arguments[0] === 10_000));
     assert.deepEqual(logged, []);
   });
 

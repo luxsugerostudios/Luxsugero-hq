@@ -8,9 +8,9 @@ const EARLY_MS = 5 * 60 * 1000;
 
 type Condition = { mustExist?: boolean; version?: string };
 /** `set` replaces the whole document. `patch` changes only the keys it names. */
-export type Write = ({ path: string; set: object } | { path: string; patch: object }) & Condition;
+export type Write = ({ path: string; set: object } | { path: string; patch: object } | { path: string; remove: true }) & Condition;
 
-export type Where = [field: string, op: "EQUAL" | "GREATER_THAN_OR_EQUAL", value: string];
+export type Where = [field: string, op: "EQUAL" | "GREATER_THAN_OR_EQUAL" | "LESS_THAN", value: string];
 
 /** `version` is the document's last update time. */
 export type Doc = { data: any; version: string };
@@ -22,10 +22,12 @@ function encode(value: unknown): object {
   if (value === null) return { nullValue: null };
   if (typeof value === "string") return { stringValue: value };
   if (typeof value === "boolean") return { booleanValue: value };
-  if (typeof value === "number") {
+  if (typeof value === "number" && Number.isFinite(value)) {
     return Number.isInteger(value) ? { integerValue: String(value) } : { doubleValue: value };
   }
   if (Array.isArray(value)) return { arrayValue: { values: value.map(encode) } };
+  // A Date or a missing list item would be saved as something else, without a word.
+  if (Object.prototype.toString.call(value) !== "[object Object]") throw new TypeError("cannot save this kind of value");
   return { mapValue: { fields: encodeFields(value as object) } };
 }
 
@@ -58,6 +60,7 @@ function fieldPath(name: string): string {
 }
 
 function toWrite(write: Write, name: string): object {
+  if ("remove" in write) return { delete: name };
   const data = "set" in write ? write.set : write.patch;
   const { mustExist, version } = write;
   return {
@@ -126,11 +129,9 @@ export class Store {
     this.database = `projects/${google.project_id}/databases/(default)/documents`;
   }
 
+  /** Asks as `getMany` does: a plain read says "not found" for a wrong project too. */
   async get(path: string): Promise<Doc | null> {
-    const { status, body } = await this.call(this.url(path));
-    if (status === 404) return null;
-    if (status !== 200) throw new StoreDown(`get: http ${status}`);
-    return toDoc(body);
+    return (await this.getMany([path]))[0];
   }
 
   /** Reads many documents in one call, in the order asked for. */
@@ -182,6 +183,7 @@ export class Store {
   }
 
   private name(path: string): string {
+    if (path.split("/").includes("")) throw new TypeError("a path has an empty part");
     return `${this.database}/${path}`;
   }
 
@@ -191,16 +193,16 @@ export class Store {
   }
 
   /** One request, signed in. The time limit covers the sign-in too. */
-  private async call(url: string, body?: object): Promise<{ status: number; body: any }> {
+  private async call(url: string, body: object): Promise<{ status: number; body: any }> {
     const signal = AbortSignal.timeout(TIME_LIMIT_MS);
     // Workers refuses a fetch that is called as a method.
     const send = this.fetchFn;
     try {
       const token = await this.accessToken(signal);
       const response = await send(url, {
-        method: body ? "POST" : "GET",
+        method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: body && JSON.stringify(body),
+        body: JSON.stringify(body),
         signal,
       });
       return { status: response.status, body: await response.json() };

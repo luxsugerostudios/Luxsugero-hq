@@ -154,7 +154,8 @@ export function finishTask(
   ];
 }
 
-/** Being stuck changes nothing on the task. It is only logged. */
-export function stuckNote(task: Task, actorId: string, line: string, now: string): Write[] {
-  return [laterEvent(task.id, actorId, "stuck", `Stuck: ${cleanTyped(line)}`, now)];
+/** Being stuck changes nothing on the task. It is only logged, once for each form. */
+export function stuckNote(task: Task, actorId: string, line: string, viewId: string, now: string): Write {
+  const event = historyWrite(task.id, `${task.id}-stuck-${viewId}`, actorId, "stuck", `Stuck: ${cleanTyped(line)}`, now);
+  return { ...event, mustExist: false };
 }

@@ -16,7 +16,8 @@ function plain(inner: string, people: People): string {
   if (target.startsWith("#")) return label ? `#${label}` : "a channel";
   if (target.startsWith("!")) return label || target.slice(1).split("^")[0];
   if (target.startsWith("mailto:")) return "(email removed)";
-  if (!label || label === target.replace(/^https?:\/\//, "")) return target;
+  const bare = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  if (!label || bare(label) === bare(target)) return target;
   return `${label} (${target})`;
 }
 
@@ -24,7 +25,7 @@ function plain(inner: string, people: People): string {
 function withoutAt(text: string): string {
   return text
     .replace(/https?:\/\/[^\s()]+/g, (url) => url.replaceAll("@", "%40"))
-    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "(email removed)")
+    .replace(/[\p{L}\p{M}\p{N}_.%+-]+@[\p{L}\p{M}\p{N}_-]+(\.[\p{L}\p{M}\p{N}_-]+)+/gu, "(email removed)")
     .replaceAll("@", "");
 }
 

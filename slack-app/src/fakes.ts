@@ -85,7 +85,11 @@ export class FakeStore {
     const found = this.paths(`${collection}/`)
       .filter((path) => path.split("/").length === collection.split("/").length + 1)
       .map((path) => ({ id: path.split("/").pop()!, ...structuredClone(this.docs.get(path)!) }))
-      .filter(({ data }) => where.every(([field, op, value]) => (op === "EQUAL" ? data[field] === value : data[field] >= value)));
+      .filter(({ data }) => where.every(([field, op, value]) => {
+        if (op === "EQUAL") return data[field] === value;
+        // As in Firestore, a document without the field is never found.
+        return data[field] !== undefined && (op === "LESS_THAN" ? data[field] < value : data[field] >= value);
+      }));
     if (orderBy) found.sort((a, b) => (a.data[orderBy] < b.data[orderBy] ? -1 : Number(a.data[orderBy] > b.data[orderBy])));
     return found.slice(0, limit);
   }
@@ -102,7 +106,8 @@ export class FakeStore {
     });
     if (stale) return "conflict";
     for (const write of writes) {
-      if ("set" in write) this.put(write.path, write.set);
+      if ("remove" in write) this.docs.delete(write.path);
+      else if ("set" in write) this.put(write.path, write.set);
       else this.patch(write.path, write.patch);
     }
     this.commits.push(writes);

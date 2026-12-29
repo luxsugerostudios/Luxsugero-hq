@@ -116,14 +116,13 @@ async function release(deps: Deps, path: string, mine: Sent, error: unknown): Pr
   if (tries >= MAX_TRIES) console.error("gave up on a message");
 }
 
-type Message = { key: string; ownerId: string; giverName: string; build: () => object };
+type Message = { path: string; ownerId: string; giverName: string; build: () => object };
 
 /** True when this run sent it. `known` is the message's record, when it was already read. */
 async function sendOnce(deps: Deps, message: Message, known?: Doc | null): Promise<boolean> {
-  const { key, ownerId, giverName, build } = message;
+  const { path, ownerId, giverName, build } = message;
   const slackId = slackIdOf(deps.config.people, ownerId);
   if (!slackId) return false;
-  const path = sentPath(key);
   const found = known === undefined ? await deps.store.get(path) : known;
   const mine = await claim(deps, path, ownerId, giverName, found);
   if (!mine) return false;
@@ -144,13 +143,22 @@ export async function sendTask(deps: Deps, task: Task, giverName: string, known?
   // Done releases the record, so a finished task must be stopped here.
   if (task.status === "done") return false;
   const build = () => taskMessage(task, giverName, "new");
-  return sendOnce(deps, { key: task.id, ownerId: task.ownerId, giverName, build }, known);
+  return sendOnce(deps, { path: sentPath(task.id), ownerId: task.ownerId, giverName, build }, known);
 }
 
-/** Asks the person to accept a request, once. */
-export async function sendRequest(deps: Deps, item: InboxItem, raiserName: string): Promise<void> {
+export const requestPath = (itemId: string, personId: string) => sentPath(`request-${itemId}-${personId}`);
+
+/** Asks one person to accept a request, once. True when this run sent it. */
+export async function sendRequest(deps: Deps, item: InboxItem, personId: string, raiserName: string, known?: Doc | null): Promise<boolean> {
   const build = () => requestMessage(item.id, item, raiserName, "new");
-  await sendOnce(deps, { key: `request-${item.id}`, ownerId: item.assignees[0], giverName: raiserName, build });
+  return sendOnce(deps, { path: requestPath(item.id, personId), ownerId: personId, giverName: raiserName, build }, known);
+}
+
+/** Tells one person that someone is stuck, once for each form. */
+export async function sendStuckNote(deps: Deps, viewId: string, helperId: string, actorName: string, text: string): Promise<void> {
+  const build = () => ({ text: escapeText(text) });
+  // With the other form records, which are removed when they are old.
+  await sendOnce(deps, { path: `slackState/stuck-${viewId}`, ownerId: helperId, giverName: actorName, build });
 }
 
 /** Turns an accepted request's message into the task's, for when that did not happen on Accept. */

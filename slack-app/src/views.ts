@@ -155,7 +155,8 @@ export function taskMessage(
 ): { text: string; blocks: object[] } {
   const giver = firstName(giverName);
   const heading = state === "accepted" ? `You accepted a task from ${giver}` : `New task from ${giver}`;
-  const extra = state === "done" ? "This task is done." : "";
+  const ended = task.dropped ? "This task is closed." : "This task is done.";
+  const extra = state === "done" ? ended : "";
   const buttons = [
     ...(state === "doing" ? [] : [button("Start", "task_start", task.id)]),
     button("Done", "task_done", task.id),
