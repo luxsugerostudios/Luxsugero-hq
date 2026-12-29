@@ -219,7 +219,7 @@ describe("many tasks", () => {
     for (const id of numbered(3)) save(t, id, 1);
     t.failingOnce.add("chat.postMessage");
     assert.equal(await run(t, 5), 2);
-    assert.deepEqual(logged, ["send task: SlackError"]);
+    assert.deepEqual(logged, ["send task: SlackError (channel_not_found)"]);
     assert.equal(await run(t, 10), 1);
     assert.deepEqual(sentNames(t), ["n0", "n1", "n2", "n0"]);
   });
@@ -442,7 +442,7 @@ describe("who gave it", () => {
     t.store.broken.add("inbox/r2");
     assert.equal(await run(t, 5), 2);
     assert.deepEqual(posts(t).map((body) => body.text), ["New task from Gaurav: Sample a", "New task from HQ: Sample b"]);
-    assert.deepEqual(logged, ["task giver: StoreDown"]);
+    assert.deepEqual(logged, ["task giver: StoreDown (broken)"]);
   });
 });
 
@@ -492,7 +492,7 @@ describe("the morning list", () => {
     save(t, "b", -DAY, { ownerId: "gaurav" });
     t.failingOnce.add("chat.postMessage");
     assert.equal(await sendMorningLists(t.deps), 1);
-    assert.deepEqual(logged, ["morning list: SlackError"]);
+    assert.deepEqual(logged, ["morning list: SlackError (channel_not_found)"]);
     assert.equal(await sendMorningLists(t.deps), 0);
     assert.equal(posts(t).length, 2);
   });
@@ -548,7 +548,7 @@ describe("the Worker's timers", () => {
 
     down = true;
     await worker.scheduled({ cron: SYNC_CRON }, env, context);
-    assert.deepEqual(logged, ["sync: StoreDown"]);
+    assert.deepEqual(logged, ["sync: StoreDown (HQ did not answer)"]);
   });
 
   it("gives Slack ten seconds to answer", async () => {

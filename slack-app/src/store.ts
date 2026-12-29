@@ -15,7 +15,7 @@ export type Where = [field: string, op: "EQUAL" | "GREATER_THAN_OR_EQUAL", value
 /** `version` is the document's last update time. */
 export type Doc = { data: any; version: string };
 
-/** HQ could not be reached, or refused. It never says what was sent. */
+/** HQ could not be reached, or refused. The message is logged, so it is only ever our own fixed text. */
 export class StoreDown extends Error {}
 
 function encode(value: unknown): object {
@@ -204,7 +204,8 @@ export class Store {
         signal,
       });
       return { status: response.status, body: await response.json() };
-    } catch {
+    } catch (error) {
+      if (error instanceof StoreDown) throw error;
       // The cause is dropped: it can quote the key or a document.
       throw new StoreDown("HQ did not answer");
     }

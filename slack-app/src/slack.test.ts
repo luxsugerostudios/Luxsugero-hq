@@ -56,6 +56,11 @@ test("throws Slack's error text, without the token", async () => {
   const cases: [typeof fetch, string][] = [
     [answer(200, '{"ok":false,"error":"channel_not_found"}'), "channel_not_found"],
     [answer(500, "<html>"), "http_500"],
+    // Only a plain code may reach the logs.
+    [answer(200, '{"ok":false,"error":"no user a@b.co in Sample banner"}'), "other"],
+    [answer(200, JSON.stringify({ ok: false, error: "x".repeat(61) })), "other"],
+    [answer(200, '{"ok":false,"error":"bad\\nline"}'), "other"],
+    [answer(200, '{"ok":false,"error":{"text":"Sample banner"}}'), "other"],
     // It answered, but the rest never came, so the call may have worked.
     [answer(200, '{"ok":tr'), "unreachable"],
     [async () => { throw new Error("bot-token leaked"); }, "unreachable"],

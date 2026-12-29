@@ -247,7 +247,9 @@ test("a 500 throws StoreDown from every operation", async () => {
 
 test("a failed sign-in or a bad key throws StoreDown", async () => {
   const refused = (async () => Response.json({ error: "secret" }, { status: 400 })) as typeof fetch;
-  await assert.rejects(new Store(google, refused).get("tasks/a"), down);
+  const signIn = new Store(google, refused).get("tasks/a");
+  await assert.rejects(signIn, down);
+  await assert.rejects(signIn, { message: "sign-in refused" });
   const { fetchFn } = fake();
   await assert.rejects(new Store({ ...google, private_key: "secret" }, fetchFn).get("tasks/a"), down);
 });

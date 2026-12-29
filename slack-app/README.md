@@ -104,6 +104,9 @@ If a name is listed under `missing`, that secret is not there or cannot be read.
 
 - `/task` opens a form. So does "Make this a task", in a message's menu.
 - A task you give yourself is saved straight away. Abhay, Hari Om and Shrishti can also give tasks to others. Anyone else's task for another person goes to HQ as a request, and that person accepts it.
+- Start, Done and I'm stuck work only for the person the task is with. Anyone else who presses them is told who has the task now, and nothing changes. Abhay, Hari Om and Shrishti can still change any task in HQ.
+- A task finished in Slack and reopened in HQ is sent to its owner again, with new buttons.
+- Requests raised in HQ are not sent to Slack in this version. Accept them in HQ.
 - Tasks given in HQ are sent to their owner within a few minutes, if the owner is listed in `SLACK_TEAM`. Tasks that were already there when you switched the app on are not sent one by one.
 - Each person listed in `SLACK_TEAM` who has open tasks gets a short list at 9:00 AM India time, Monday to Saturday.
 
@@ -148,4 +151,4 @@ Only this app uses `slackTasks` and `slackState`.
 3. **Slack shows an error when you use `/task` or press a button.** Check that both addresses in the Slack app match your Worker's address, and that the signing secret is right.
 4. **It says HQ did not answer.** Check the `GOOGLE_KEY` secret, and that the service account has the Cloud Datastore User role in HQ's project.
 5. **No messages arrive.** Check the bot token, and that the app is still installed. If only one person gets none, check their `id` against "HQ ids".
-6. **Still stuck?** Look at the Worker's logs in Cloudflare. They show what failed. Do not copy a key into chat when you ask for help.
+6. **Still stuck?** Look at the Worker's logs in Cloudflare. They show what failed and why, as a short code such as `invalid_auth` (the bot token is wrong) or `sign-in refused` (the Google key is wrong). They never show task titles, names or keys. Do not copy a key into chat when you ask for help.

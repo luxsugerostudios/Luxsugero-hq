@@ -42,9 +42,15 @@ export async function tell(deps: Deps, slackId: string, text: string): Promise<v
   await deps.slack("chat.postMessage", { channel: slackId, text: escapeText(text) });
 }
 
-/** Never logs the message or the input: either can hold private text. */
+/** Only our own two errors say why. The message of any other can hold private text. */
+function describeError(error: unknown): string {
+  if (error instanceof SlackError) return `SlackError (${error.message})`;
+  if (error instanceof StoreDown) return `StoreDown (${error.message})`;
+  return error instanceof Error ? error.constructor.name : "unknown";
+}
+
 export function logFailure(label: string, error: unknown): void {
-  console.error(`${label}: ${error instanceof Error ? error.constructor.name : "unknown"}`);
+  console.error(`${label}: ${describeError(error)}`);
 }
 
 export const sentPath = (key: string) => `slackTasks/${key}`;
@@ -80,11 +86,11 @@ async function claim(deps: Deps, path: string, ownerId: string, giverName: strin
   throw new StoreDown("message not claimed");
 }
 
-/** Changes this run's claim, unless someone else has taken it since. Tries twice, as HQ can be busy. */
-async function updateClaim(deps: Deps, path: string, mine: Sent, patch: Partial<Sent>): Promise<void> {
+/** Changes a message's record, if there is one and `applies` says so. Tries twice, as HQ can be busy. */
+async function updateRecord(deps: Deps, path: string, applies: (sent: Sent) => boolean, patch: Partial<Sent>): Promise<void> {
   const attempt = async () => {
     const found = await deps.store.get(path);
-    if (found?.data.ownerId !== mine.ownerId || found.data.claimedAt !== mine.claimedAt) return "ok";
+    if (!found || !applies(found.data)) return "ok";
     return deps.store.commit([{ path, patch, version: found.version }]);
   };
   try {
@@ -94,6 +100,12 @@ async function updateClaim(deps: Deps, path: string, mine: Sent, patch: Partial<
     // Whether the message went out is already settled, so this changes nothing for the caller.
     logFailure("record message", error);
   }
+}
+
+/** Changes this run's claim, unless someone else has taken it since. */
+function updateClaim(deps: Deps, path: string, mine: Sent, patch: Partial<Sent>): Promise<void> {
+  const isMine = (sent: Sent) => sent.ownerId === mine.ownerId && sent.claimedAt === mine.claimedAt;
+  return updateRecord(deps, path, isMine, patch);
 }
 
 /** Lets a failed message be tried again, and counts one that may have arrived as more tries. */
@@ -129,6 +141,8 @@ async function sendOnce(deps: Deps, message: Message, known?: Doc | null): Promi
 
 /** Messages the owner about a task, once. True when this run sent it. */
 export async function sendTask(deps: Deps, task: Task, giverName: string, known?: Doc | null): Promise<boolean> {
+  // Done releases the record, so a finished task must be stopped here.
+  if (task.status === "done") return false;
   const build = () => taskMessage(task, giverName, "new");
   return sendOnce(deps, { key: task.id, ownerId: task.ownerId, giverName, build }, known);
 }
@@ -155,4 +169,15 @@ export async function refreshTask(deps: Deps, task: Task, state: "doing" | "done
   const sent = await deps.store.get(sentPath(task.id));
   const message = taskMessage(task, sent?.data.giverName ?? "HQ", state);
   await deps.slack("chat.update", { channel: place.channel, ts: place.ts, ...message });
+}
+
+/** Shows a task as done, then releases its record, so the timer sends it again if it is reopened. */
+export async function finishMessage(deps: Deps, task: Task, place: Place): Promise<void> {
+  try {
+    await refreshTask(deps, task, "done", place);
+  } finally {
+    // Another owner's message is not this one's to release.
+    const isTheirs = (sent: Sent) => sent.ownerId === task.ownerId;
+    await updateRecord(deps, sentPath(task.id), isTheirs, { claimedAt: RELEASED, channel: null, ts: null, tries: 0 });
+  }
 }

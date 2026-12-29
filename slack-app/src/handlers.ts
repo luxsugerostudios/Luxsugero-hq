@@ -2,7 +2,7 @@ import { cleanFolderMap, folderFor } from "../../orchestrator/core/proof.ts";
 import { kolkataDay } from "../../src/lib/dates.ts";
 import { personOf } from "../../src/lib/proof.ts";
 import type { InboxItem, Task } from "../../src/lib/types.ts";
-import { logFailure, nameOf, refreshTask, sendRequest, sendTask, sentWrite, showAccepted, slackIdOf, tell, type Deps, type Place } from "./send.ts";
+import { finishMessage, logFailure, nameOf, refreshTask, sendRequest, sendTask, sentWrite, showAccepted, slackIdOf, tell, type Deps, type Place } from "./send.ts";
 import { verifySlack } from "./slack.ts";
 import { StoreDown, type Write } from "./store.ts";
 import { cleanText, cleanTyped, cutText, draftFrom } from "./text.ts";
@@ -16,6 +16,7 @@ const NOT_LINKED = "Ask Hari Om to add you to HQ in Slack.";
 const CLOSED = "This task is already closed.";
 const CHANGED = "This task changed in HQ. Try again.";
 const ACCEPTED = "This request was already accepted.";
+const REQUEST_CLOSED = "This request is closed.";
 const NO_DATE = "This request has no due date. Add one in HQ first.";
 const HQ_DOWN = "HQ did not answer. Try again in a minute.";
 const FIRST_SAVED = "The first version was already saved. Close this form and change it in HQ.";
@@ -158,8 +159,9 @@ function pressButton(deps: Deps, actor: Actor, payload: any): void {
   };
   if (!Object.hasOwn(actions, action_id)) return;
   const work = actions[action_id]().catch((error) => {
-    if (error instanceof StoreDown) return tell(deps, actor.slackId, HQ_DOWN);
-    throw error;
+    if (!(error instanceof StoreDown)) throw error;
+    logFailure(action_id, error);
+    return tell(deps, actor.slackId, HQ_DOWN);
   });
   background(deps, action_id, work);
 }
@@ -171,11 +173,11 @@ async function readTask(deps: Deps, id: string): Promise<Found | null> {
 
 const nowWith = (deps: Deps, personId: string) => `This task is now with ${nameOf(deps.config.people, personId)}.`;
 
-/** The task when this person can act on it, else why not. A missing task counts as closed. */
+/** The task when it is this person's own, else why they cannot act on it. A missing task counts as closed. */
 function check(deps: Deps, actor: Actor, found: Found | null): Found | { refused: string } {
   if (!found || found.task.status === "done") return { refused: CLOSED };
   const { ownerId } = found.task;
-  return canAssign(actor.id, ownerId) ? found : { refused: nowWith(deps, ownerId) };
+  return ownerId === actor.id ? found : { refused: nowWith(deps, ownerId) };
 }
 
 /** Tries again once when someone else changed the document first. */
@@ -207,8 +209,9 @@ async function tasksFrom(deps: Deps, item: InboxItem): Promise<Task[]> {
   return found.map(({ id, data }) => ({ ...data, id }));
 }
 
-/** Someone who already accepted gets their task's buttons back. Anyone else is told it is taken. */
+/** Someone who already accepted gets their task's buttons back. Anyone else is told why there is nothing to accept. */
 async function acceptedBefore(deps: Deps, actor: Actor, press: Press, item: InboxItem, tasks: Task[]): Promise<void> {
+  if (tasks.length === 0) return tell(deps, actor.slackId, REQUEST_CLOSED);
   const own = tasks.find((task) => task.status === "open" && task.ownerId === actor.id);
   if (!own) return tell(deps, actor.slackId, ACCEPTED);
   await showAccepted(deps, own, nameOf(deps.config.people, personOf(item.raisedBy)), press);
@@ -217,7 +220,7 @@ async function acceptedBefore(deps: Deps, actor: Actor, press: Press, item: Inbo
 function accept(deps: Deps, actor: Actor, press: Press): Promise<void> {
   return tryTwice(deps, actor, async () => {
     const found = await deps.store.get(`inbox/${press.id}`);
-    if (!found) return tell(deps, actor.slackId, ACCEPTED);
+    if (!found) return tell(deps, actor.slackId, REQUEST_CLOSED);
     const item: InboxItem = { ...found.data, id: press.id };
     const tasks = await tasksFrom(deps, item);
     if (item.status !== "new" || item.taskId || tasks.length) return acceptedBefore(deps, actor, press, item, tasks);
@@ -289,15 +292,16 @@ function submitForm(deps: Deps, actor: Actor, view: any): Promise<Response> | Re
     return answerForm(deps, callback, saveDone(deps, actor, view), { link: notSaved("Press Mark done again.") });
   }
   if (callback === "task_stuck") {
-    return answerForm(deps, callback, saveStuck(deps, actor, view), { line: notSaved("Press Send again.") });
+    return answerForm(deps, callback, saveStuck(deps, actor, view), { line: notSaved("Press Send again.") }, false);
   }
   return empty();
 }
 
-async function withinBudget<T>(work: Promise<T>): Promise<T> {
+/** The work's result, or "late" when it takes too long. */
+async function withinBudget<T>(work: Promise<T>): Promise<T | "late"> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new StoreDown("out of time")), FORM_BUDGET_MS);
+  const limit = new Promise<"late">((resolve) => {
+    timer = setTimeout(() => resolve("late"), FORM_BUDGET_MS);
   });
   try {
     return await Promise.race([work, limit]);
@@ -306,12 +310,28 @@ async function withinBudget<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-/** Closes the form once the work is saved, or shows what is wrong. */
-async function answerForm(deps: Deps, label: string, work: Promise<FormResult>, whenDown: Record<string, string>): Promise<Response> {
+/**
+ * Closes the form once the work is saved, or shows what is wrong.
+ * Work that is late goes on, and its messages are sent if it was saved after all. That needs a claim to stop a second
+ * message when the form is sent again. A stuck note has none, so it turns this off with `finishLate`.
+ */
+async function answerForm(
+  deps: Deps,
+  label: string,
+  work: Promise<FormResult>,
+  whenDown: Record<string, string>,
+  finishLate = true,
+): Promise<Response> {
   const result = await withinBudget(work).catch((error): FormResult => {
-    if (error instanceof StoreDown) return { errors: whenDown };
-    throw error;
+    if (!(error instanceof StoreDown)) throw error;
+    logFailure(label, error);
+    return { errors: whenDown };
   });
+  if (result === "late") {
+    logFailure(label, new StoreDown("out of time"));
+    if (finishLate) background(deps, label, work.then((saved) => saved.after?.()));
+    return json({ response_action: "errors", errors: whenDown });
+  }
   if (result.after) background(deps, label, result.after());
   if ("errors" in result) return json({ response_action: "errors", errors: result.errors });
   return json({ response_action: "clear" });
@@ -391,7 +411,7 @@ async function saveDone(deps: Deps, actor: Actor, view: any): Promise<FormResult
   const press = readPress(parseJson(view.private_metadata));
   if (!press) return { errors: { link: NO_TASK } };
   const proofId = `slack-${view.id}`;
-  const saved = (task: Task) => ({ after: () => refreshTask(deps, task, "done", press) });
+  const saved = (task: Task) => ({ after: () => finishMessage(deps, task, press) });
 
   const [found, history] = await Promise.all([readTask(deps, press.id), historyOf(deps, press.id)]);
   // This form was already saved, and is being sent again.

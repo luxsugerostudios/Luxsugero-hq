@@ -1,7 +1,7 @@
 const MAX_AGE_SECONDS = 300;
 const TIME_LIMIT_MS = 2000;
 
-/** Slack said no, or did not answer. The message is Slack's `error` text. "unreachable" means the call may have worked. */
+/** Slack said no, or did not answer. The message is Slack's error code, never its free text. "unreachable" means the call may have worked. */
 export class SlackError extends Error {}
 
 /** True when Slack signed this request within the last five minutes. */
@@ -22,6 +22,11 @@ export async function verifySlack(input: {
   const key = await crypto.subtle.importKey("raw", bytes(secret), algorithm, false, ["verify"]);
   const sent = new Uint8Array(hex.match(/../g)!.map((pair) => parseInt(pair, 16)));
   return crypto.subtle.verify("HMAC", key, sent, bytes(`v0:${timestamp}:${body}`));
+}
+
+/** The error reaches the logs, so anything but a plain code is dropped. */
+function errorCode(error: unknown): string {
+  return typeof error === "string" && /^[a-z0-9_]{1,60}$/.test(error) ? error : "other";
 }
 
 /** Calls one Slack Web API method. */
@@ -48,6 +53,6 @@ export async function slackCall(
   }
   // Slack took the call, but its answer was cut off.
   if (!answer && status === 200) throw new SlackError("unreachable");
-  if (!answer?.ok) throw new SlackError(answer?.error ?? `http_${status}`);
+  if (!answer?.ok) throw new SlackError(answer?.error ? errorCode(answer.error) : `http_${status}`);
   return answer;
 }

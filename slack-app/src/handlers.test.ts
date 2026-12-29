@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
 import { config, setup, task, type Setup } from "./fakes.ts";
 import { handleSlack } from "./handlers.ts";
 import worker from "./index.ts";
-import { sendTask } from "./send.ts";
-import { SlackError } from "./slack.ts";
+import { logFailure, sendTask } from "./send.ts";
+import { SlackError, slackCall } from "./slack.ts";
 import { StoreDown } from "./store.ts";
+import { syncFromHq } from "./timer.ts";
 
 const NOT_LINKED = "Ask Hari Om to add you to HQ in Slack.";
 const NOT_SAVED = "HQ did not answer, so this may not be saved. Press Create again. It will not make two.";
@@ -97,6 +98,34 @@ function given(t: Setup, fields: object = {}) {
   t.store.put("slackTasks/t1", { ownerId: "mayank", giverName: "Shrishti Sample", claimedAt: "", channel: DM, ts: TS });
 }
 
+/** Saves at once, but holds back the store's answer to the first commit that `match`es. */
+function slowCommit(t: Setup, match: string) {
+  const commit = t.store.commit.bind(t.store);
+  let release = () => {};
+  let reach = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const reached = new Promise<void>((resolve) => (reach = resolve));
+  let held = false;
+  t.store.commit = async (writes) => {
+    const result = await commit(writes);
+    if (held || !writes[0].path.startsWith(match)) return result;
+    held = true;
+    reach();
+    await gate;
+    return result;
+  };
+  return { reached, release: () => release() };
+}
+
+/** Lets the form's time run out while `slow` is waiting, and returns what the person sees. */
+async function runOut(context: TestContext, slow: { reached: Promise<void> }, answer: Promise<Response>) {
+  await slow.reached;
+  // One more turn, so the time limit is set before the clock moves.
+  await new Promise((resolve) => setImmediate(resolve));
+  context.mock.timers.tick(2500);
+  return (await answer).json();
+}
+
 const block = (view: any, id: string) => view.blocks.find((item: any) => item.block_id === id)?.element;
 const buttons = (message: any): string[] =>
   message.blocks.flatMap((item: any) => (item.type === "actions" ? item.elements.map((button: any) => button.text.text) : []));
@@ -183,7 +212,7 @@ describe("opening the form", () => {
     t.failing.add("views.open");
     const response = await command(t, "secret plan");
     assert.equal(((await response.json()) as any).text, "The form did not open. Try again.");
-    assert.deepEqual(logged, ["open form: SlackError"]);
+    assert.deepEqual(logged, ["open form: SlackError (channel_not_found)"]);
   });
 
   it("makes a task from a message, with a link back", async () => {
@@ -349,6 +378,94 @@ describe("Create", () => {
   });
 });
 
+describe("a form that is saved after its time ran out", () => {
+  const late: [string, string, Typed, string][] = [
+    ["task", "UHARI", full, "UMAY"],
+    ["request", "UMAY", { ...full, owner: "gaurav" }, "UGAU"],
+  ];
+  for (const [kind, user, typed, receiver] of late) {
+    it(`still sends the ${kind}, and only once when Create is pressed again`, async (context) => {
+      const t = setup();
+      const slow = slowCommit(t, kind === "task" ? "tasks/" : "inbox/");
+      context.mock.timers.enable({ apis: ["setTimeout"] });
+      assert.deepEqual(await runOut(context, slow, create(t, user, typed)), errors({ title: NOT_SAVED }));
+      assert.equal(t.calls.length, 0);
+      slow.release();
+      await t.settle();
+      assert.deepEqual(t.called("chat.postMessage").map((body) => body.channel), [receiver]);
+
+      assert.deepEqual(await (await create(t, user, typed)).json(), CLEAR);
+      await t.settle();
+      assert.equal(t.called("chat.postMessage").length, 1);
+    });
+  }
+
+  it("sends once when Create is pressed again before the first one is through", async (context) => {
+    const t = setup();
+    const slow = slowCommit(t, "tasks/");
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    await runOut(context, slow, create(t, "UHARI"));
+    assert.deepEqual(await (await create(t, "UHARI")).json(), CLEAR);
+    slow.release();
+    await t.settle();
+    assert.equal(t.called("chat.postMessage").length, 1);
+  });
+
+  it("shows a finished task as done", async (context) => {
+    const t = setup();
+    given(t);
+    const slow = slowCommit(t, "attachments/");
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const text = "HQ did not answer, so this may not be saved. Press Mark done again.";
+    assert.deepEqual(await runOut(context, slow, done(t, "UMAY", PROOF)), errors({ link: text }));
+    slow.release();
+    await t.settle();
+    assert.equal(t.called("chat.update").length, 1);
+    assert.equal(t.store.data("slackTasks/t1").ts, null);
+    assert.deepEqual(logged, ["task_done: StoreDown (out of time)"]);
+  });
+
+  it("sends a stuck note only when Send is pressed again", async (context) => {
+    const t = setup();
+    given(t);
+    const slow = slowCommit(t, "tasks/");
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const text = "HQ did not answer, so this may not be saved. Press Send again.";
+    assert.deepEqual(await runOut(context, slow, stuck(t, "UMAY", "no photos")), errors({ line: text }));
+    slow.release();
+    await t.settle();
+    assert.equal(t.calls.length, 0);
+    assert.deepEqual(await (await stuck(t, "UMAY", "no photos")).json(), CLEAR);
+    await t.settle();
+    assert.deepEqual(t.called("chat.postMessage").map((body) => body.channel), ["USHRI"]);
+  });
+
+  it("logs why it could not be saved", async () => {
+    const t = setup();
+    t.store.down = true;
+    await create(t, "UHARI");
+    assert.deepEqual(logged, ["task_create: StoreDown (down)"]);
+  });
+});
+
+describe("the log", () => {
+  it("shows the code of a Slack error or our own text, and nothing else", async () => {
+    const hostile = async () => Response.json({ ok: false, error: "Sample banner for a@b.co\nxoxb-token" });
+    await slackCall("test-token", "views.open", {}, hostile as typeof fetch).catch((error) => logFailure("open form", error));
+    logFailure("send", new SlackError("invalid_auth"));
+    logFailure("save", new StoreDown("commit: http 403"));
+    logFailure("build", new TypeError("Sample banner is not a function"));
+    logFailure("odd", "Sample banner");
+    assert.deepEqual(logged, [
+      "open form: SlackError (other)",
+      "send: SlackError (invalid_auth)",
+      "save: StoreDown (commit: http 403)",
+      "build: TypeError",
+      "odd: unknown",
+    ]);
+  });
+});
+
 describe("sendTask", () => {
   const claimed = (fields: object) =>
     ({ ownerId: "mayank", giverName: "Hari Om Sample", claimedAt: "2026-12-29T03:59:00.000Z", channel: null, ts: null, tries: 1, ...fields });
@@ -471,7 +588,7 @@ describe("sendTask", () => {
     busyRecords(t, 2);
     assert.equal(await sendTask(t.deps, task() as any, "Hari Om Sample"), true);
     assert.equal(t.store.data("slackTasks/t1").ts, null);
-    assert.deepEqual(logged, ["record message: StoreDown"]);
+    assert.deepEqual(logged, ["record message: StoreDown (not recorded)"]);
   });
 
   it("uses the record it is given instead of reading it", async () => {
@@ -483,6 +600,12 @@ describe("sendTask", () => {
     assert.equal(t.called("chat.postMessage").length, 1);
   });
 
+  it("does nothing for a finished task", async () => {
+    const t = setup();
+    assert.equal(await sendTask(t.deps, task({ status: "done" }) as any, "Hari Om Sample"), false);
+    assert.equal(t.calls.length + t.store.commits.length, 0);
+  });
+
   it("does nothing for an owner who is not in Slack", async () => {
     const t = setup();
     await sendTask(t.deps, task({ ownerId: "unassigned" }) as any, "Hari Om Sample");
@@ -492,6 +615,7 @@ describe("sendTask", () => {
 
 describe("requests", () => {
   const ACCEPTED = "This request was already accepted.";
+  const REQUEST_CLOSED = "This request is closed.";
 
   /** Mayank asks Gaurav. */
   async function asked() {
@@ -600,7 +724,7 @@ describe("requests", () => {
     await t.settle();
     const text = "Saved in HQ, but the message to Gaurav Sample was not sent. Tell them yourself.";
     assert.deepEqual(t.called("chat.postMessage").at(-1), { channel: "UMAY", text });
-    assert.deepEqual(logged, ["task_create: SlackError"]);
+    assert.deepEqual(logged, ["task_create: SlackError (channel_not_found)"]);
   });
 
   it("does not call a request unsent when only its record failed", async () => {
@@ -613,7 +737,7 @@ describe("requests", () => {
     await create(t, "UMAY", { ...full, owner: "gaurav" });
     await t.settle();
     assert.deepEqual(t.called("chat.postMessage").map((body) => body.channel), ["UGAU"]);
-    assert.deepEqual(logged, ["record message: StoreDown"]);
+    assert.deepEqual(logged, ["record message: StoreDown (down)"]);
   });
 
   it("tells the sender when nobody is on the request any more", async () => {
@@ -672,11 +796,30 @@ describe("requests", () => {
 
   it("says so when it was accepted in HQ, even at the last moment", async () => {
     const t = await asked();
-    t.store.meanwhile = () => t.store.patch("inbox/slack-V1", { status: "picked_up", taskId: "t7" });
+    t.store.meanwhile = () => {
+      t.store.put("tasks/t7", task({ id: "t7", ownerId: "shrishti" }));
+      t.store.patch("inbox/slack-V1", { status: "picked_up", taskId: "t7" });
+    };
     await press(t, "UGAU", "request_accept", "slack-V1");
     assert.equal(t.called("chat.postMessage").at(-1).text, ACCEPTED);
-    assert.equal(t.store.paths("tasks/").length, 0);
+    assert.deepEqual(t.store.paths("tasks/"), ["tasks/t7"]);
   });
+
+  const closed: [string, (t: Setup) => void][] = [
+    ["closed in HQ", (t) => t.store.patch("inbox/slack-V1", { status: "done" })],
+    ["picked up, and its task is gone", (t) => t.store.patch("inbox/slack-V1", { status: "picked_up", taskId: "t7" })],
+    ["deleted", (t) => void t.store.docs.delete("inbox/slack-V1")],
+  ];
+  for (const [name, change] of closed) {
+    it(`says the request is closed when it was ${name}`, async () => {
+      const t = await asked();
+      change(t);
+      const before = t.store.commits.length;
+      await press(t, "UGAU", "request_accept", "slack-V1");
+      assert.deepEqual(t.called("chat.postMessage").at(-1), { channel: "UGAU", text: REQUEST_CLOSED });
+      assert.equal(t.store.commits.length, before);
+    });
+  }
 
   it("changes nothing when it was passed on, or has no date", async () => {
     const t = await asked();
@@ -711,11 +854,22 @@ describe("Start", () => {
     assert.deepEqual(buttons(t.called("chat.update")[0]), ["Done", "I'm stuck"]);
   });
 
-  it("lets an assigner act on someone else's task", async () => {
-    const t = setup();
-    given(t);
-    await press(t, "UABHAY", "task_start", "t1");
-    assert.equal(t.store.data("tasks/t1").lane, "doing");
+  it("does not let an assigner act on someone else's task", async () => {
+    const text = "This task is now with Mayank Sample.";
+    for (const user of ["UABHAY", "UHARI", "USHRI"]) {
+      const t = setup();
+      given(t);
+      await press(t, user, "task_start", "t1");
+      assert.deepEqual(t.calls, [{ method: "chat.postMessage", body: { channel: user, text } }]);
+      for (const action of ["task_done", "task_stuck"]) {
+        await press(t, user, action, "t1");
+        assert.equal(t.called("views.update").at(-1).view.blocks[0].text.text, text);
+      }
+      assert.deepEqual(await (await done(t, user, PROOF)).json(), errors({ link: text }));
+      assert.deepEqual(await (await stuck(t, user, "no photos")).json(), errors({ line: text }));
+      await t.settle();
+      assert.equal(t.store.commits.length, 0);
+    }
   });
 
   const refused: [string, object | null, string][] = [
@@ -766,7 +920,7 @@ describe("Start", () => {
     given(t);
     t.failing.add("chat.update");
     await press(t, "UMAY", "task_start", "t1");
-    assert.deepEqual(logged, ["task_start: SlackError"]);
+    assert.deepEqual(logged, ["task_start: SlackError (channel_not_found)"]);
   });
 
   it("ignores a button it does not know", async () => {
@@ -845,6 +999,71 @@ describe("Done", () => {
     assert.ok(JSON.stringify(update.blocks).includes("This task is done."));
   });
 
+  it("lets the timer send the task again when it is reopened, once", async () => {
+    const t = setup();
+    given(t);
+    t.store.put("slackState/sync", { start: "2026-12-01T00:00:00.000Z", from: "2026-12-01T00:00:00.000Z", owners: { t1: "mayank" } });
+    t.clock.now = new Date("2026-12-29T04:10:00.000Z");
+    await done(t, "UMAY", PROOF);
+    await t.settle();
+    assert.equal(t.called("chat.update")[0].text, "New task from Shrishti: Sample banner");
+    assert.deepEqual(t.store.data("slackTasks/t1"), {
+      ownerId: "mayank", giverName: "Shrishti Sample", claimedAt: "1970-01-01T00:00:00.000Z", channel: null, ts: null, tries: 0,
+    });
+    assert.equal(await syncFromHq(t.deps), 0);
+    assert.equal(t.called("chat.postMessage").length, 0);
+
+    t.store.patch("tasks/t1", { status: "open", lane: "todo", proofId: null, updatedAt: "2026-12-29T04:12:00.000Z" });
+    t.clock.now = new Date("2026-12-29T04:15:00.000Z");
+    assert.equal(await syncFromHq(t.deps), 1);
+    t.clock.now = new Date("2026-12-29T04:20:00.000Z");
+    assert.equal(await syncFromHq(t.deps), 0);
+    assert.deepEqual(t.called("chat.postMessage").map(buttons), [["Start", "Done", "I'm stuck"]]);
+  });
+
+  it("is saved even when the message cannot be updated or released", async () => {
+    const t = setup();
+    given(t);
+    t.failing.add("chat.update");
+    const commit = t.store.commit.bind(t.store);
+    t.store.commit = async (writes) => (writes[0].path.startsWith("slackTasks/") ? "conflict" : commit(writes));
+    assert.deepEqual(await (await done(t, "UMAY", PROOF)).json(), CLEAR);
+    await t.settle();
+    assert.equal(t.store.data("tasks/t1").status, "done");
+    assert.equal(t.called("chat.postMessage").length, 0);
+    assert.deepEqual(logged, ["record message: StoreDown (not recorded)", "task_done: SlackError (channel_not_found)"]);
+  });
+
+  it("leaves the record of a new owner's message alone", async () => {
+    const t = setup();
+    given(t);
+    await done(t, "UMAY", PROOF);
+    t.store.patch("slackTasks/t1", { ownerId: "gaurav", ts: "1900000000.000001" });
+    await t.settle();
+    assert.equal(t.store.data("slackTasks/t1").ts, "1900000000.000001");
+  });
+
+  it("releases the message even when Slack does not update it", async () => {
+    const t = setup();
+    given(t);
+    t.failing.add("chat.update");
+    await done(t, "UMAY", PROOF);
+    await t.settle();
+    assert.equal(t.store.data("slackTasks/t1").ts, null);
+  });
+
+  it("sends nothing when Create is pressed again after the task was finished", async () => {
+    const t = setup();
+    await create(t, "UHARI");
+    await t.settle();
+    const meta = JSON.stringify({ id: "slack-V1", channel: DM, ts: TS });
+    await submit(t, "UMAY", "task_done", { link: { value: { value: PROOF } } }, meta, "V2");
+    await t.settle();
+    assert.deepEqual(await (await create(t, "UHARI")).json(), CLEAR);
+    await t.settle();
+    assert.equal(t.called("chat.postMessage").length, 1);
+  });
+
   it("refuses a bad link", async () => {
     const t = setup();
     given(t);
@@ -869,7 +1088,7 @@ describe("Done", () => {
     const answers = await Promise.all([done(t, "UMAY", PROOF), done(t, "UMAY", PROOF)]);
     answers.push(await done(t, "UMAY", PROOF));
     for (const answer of answers) assert.deepEqual(await answer.json(), CLEAR);
-    assert.equal(t.store.commits.length, 1);
+    assert.equal(t.store.commits.filter(([write]) => write.path === "attachments/slack-V1").length, 1);
   });
 
   it("says when the task changed meanwhile", async () => {
@@ -932,7 +1151,7 @@ describe("I'm stuck", () => {
   for (const [name, giver, user, receiver] of receivers) {
     it(`tells ${name}`, async () => {
       const t = setup();
-      given(t);
+      given(t, { ownerId: config.people[user].id });
       if (giver) t.store.patch("tasks/t1/history/t1-created", { personId: giver });
       else t.store.docs.delete("tasks/t1/history/t1-created");
       await stuck(t, user, "no photos");
@@ -979,7 +1198,7 @@ describe("I'm stuck", () => {
     await t.settle();
     const text = "Saved in HQ, but the message to Shrishti Sample was not sent. Tell them yourself.";
     assert.deepEqual(t.called("chat.postMessage").at(-1), { channel: "UMAY", text });
-    assert.deepEqual(logged, ["task_stuck: SlackError"]);
+    assert.deepEqual(logged, ["task_stuck: SlackError (channel_not_found)"]);
   });
 
   it("tells the person when there is nobody to send it to", async () => {
