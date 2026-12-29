@@ -182,8 +182,8 @@ export async function refreshTask(deps: Deps, task: Task, state: "doing" | "done
 /** A record whose message can be sent again. */
 const FREE: Partial<Sent> = { claimedAt: RELEASED, channel: null, ts: null, tries: 0 };
 
-/** Slack was busy or did not answer, so the same call can work later. */
-const isPassing = (error: unknown) => error instanceof SlackError && /^(unreachable|ratelimited|http_\d+)$/.test(error.message);
+/** Slack was busy and changed nothing. After no answer it may have, so that does not count. */
+const isPassing = (error: unknown) => error instanceof SlackError && /^(ratelimited|http_429)$/.test(error.message);
 
 /**
  * Shows a task as done, then releases its record, so the timer sends it again if it is reopened.

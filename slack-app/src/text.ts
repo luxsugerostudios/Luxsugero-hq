@@ -25,7 +25,7 @@ function plain(inner: string, people: People): string {
 function withoutAt(text: string): string {
   return text
     .replace(/https?:\/\/[^\s()]+/g, (url) => url.replaceAll("@", "%40"))
-    .replace(/[^\s@<>()"',;:]{1,64}@[^\s@<>()"',;:.]+(\.[^\s@<>()"',;:.]+)+/g, "(email removed)")
+    .replace(/[^\s@<>()"',;:]{1,64}@(?:[^\s@<>()"',;:.]+\.)+[^\s@<>()"',;:.\d]{2,}/g, "(email removed)")
     .replaceAll("@", "");
 }
 

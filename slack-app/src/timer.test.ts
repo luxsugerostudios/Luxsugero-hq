@@ -461,7 +461,7 @@ describe("tasks finished in HQ", () => {
   it("tries again when Slack is busy, but not for ever", async () => {
     const t = await sentOnce();
     save(t, "a", 6, { status: "done" });
-    t.slackError.text = "unreachable";
+    t.slackError.text = "ratelimited";
     t.failingOnce.add("chat.update");
     assert.equal(await run(t, 10), 0);
     assert.equal(await run(t, 15), 1);
@@ -474,6 +474,16 @@ describe("tasks finished in HQ", () => {
     for (let minute = 25; minute < 300; minute += 5) await run(t, minute);
     assert.equal(t.called("chat.update").length, 2 + 9);
     assert.equal(t.store.data("slackTasks/a").ts, null);
+  });
+
+  it("sends new buttons when closing the message got no answer, as it may have worked", async () => {
+    const t = await sentOnce();
+    save(t, "a", 6, { status: "done" });
+    t.slackError.text = "unreachable";
+    t.failingOnce.add("chat.update");
+    await run(t, 10);
+    save(t, "a", 11);
+    assert.equal(await run(t, 15), 1);
   });
 
   it("does not skip one that changed just after a full page with one time", async () => {

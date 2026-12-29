@@ -80,6 +80,7 @@ describe("cleanText", () => {
     ["mail <mailto:a@b.co|a@b.co> now", "mail (email removed) now"],
     ["mail a.b@c.co.in.", "mail (email removed)."],
     ["find @studio", "find studio"],
+    ["3 reels@₹1.5L each, 2 posts@1.50", "3 reels₹1.5L each, 2 posts1.50"],
     ["mail josé.niño@exämple.com or राहुल@उदाहरण.भारत now", "mail (email removed) or (email removed) now"],
     ["see <https://a.co/x/|a.co/x>", "see https://a.co/x/"],
     ["see <https://a.co|https://a.co/>", "see https://a.co"],
