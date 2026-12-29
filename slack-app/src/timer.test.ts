@@ -219,7 +219,7 @@ describe("many tasks", () => {
     assert.equal(await run(t, 15), 1);
   });
 
-  it("keeps its place for a task still waiting, for a day", async () => {
+  it("keeps its place for a task that keeps failing, for a day", async () => {
     const t = await started();
     save(t, "stuck", 1);
     save(t, "later", 60, { ownerId: "unassigned" });
@@ -230,6 +230,17 @@ describe("many tasks", () => {
     assert.equal(state(t).from, at(1));
     await run(t, 2 + DAY);
     assert.equal(state(t).from, at(50));
+  });
+
+  it("loses none of 20 tasks after two days without a run", async () => {
+    const t = await started();
+    numbered(20).forEach((id, index) => save(t, id, 30 + index));
+    save(t, "later", 120, { ownerId: "unassigned" });
+    const sent: number[] = [];
+    for (const minute of [0, 5, 10, 15]) sent.push(await run(t, 2 * DAY + minute));
+    assert.deepEqual(sent, [8, 8, 4, 0]);
+    assert.deepEqual(sentNames(t), numbered(20));
+    assert.equal(state(t).from, at(110));
   });
 
   it("reads on from the end of a full page", async () => {

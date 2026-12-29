@@ -52,11 +52,13 @@ async function findWaiting(deps: Deps, tasks: Task[], owners: State["owners"]): 
     .filter(({ task, record }) => !wasTold(task, record, owners));
 }
 
+/** True when a message to this owner was started before, but is not known to be sent. */
+const wasTried = ({ task, record }: Waiting) => record?.data.ownerId === task.ownerId;
+
 /** The tasks to send in this run. Those that failed before go last, so they cannot hold up a new one. */
 function nextToSend(waiting: Waiting[], now: Date): Waiting[] {
   const free = waiting.filter(({ task, record }) => !record || isFree(record.data, task.ownerId, now));
-  const failed = ({ task, record }: Waiting) => record?.data.ownerId === task.ownerId;
-  return [...free.filter((item) => !failed(item)), ...free.filter(failed)].slice(0, SEND_LIMIT);
+  return [...free.filter((item) => !wasTried(item)), ...free.filter(wasTried)].slice(0, SEND_LIMIT);
 }
 
 /** Whoever asked for the task, or else created it. */
@@ -83,12 +85,13 @@ async function trySend(deps: Deps, { task, record }: Waiting): Promise<boolean> 
 }
 
 /** `tasks` and `waiting` are ordered by when they last changed. */
-function nextFrom({ start, from }: State, tasks: Task[], waiting: Task[], now: Date): string {
+function nextFrom({ start, from }: State, tasks: Task[], waiting: Waiting[], now: Date): string {
   const dayAgo = before(now, DAY_MS);
-  const held = waiting.find((task) => task.updatedAt >= dayAgo);
+  // A task that keeps failing holds the place for a day. One never tried holds it until it is.
+  const held = waiting.find((item) => !wasTried(item) || item.task.updatedAt >= dayAgo);
   const last = tasks.at(-1);
   let next = from;
-  if (held) next = held.updatedAt;
+  if (held) next = held.task.updatedAt;
   else if (last && tasks.length === PAGE) next = last.updatedAt;
   // A time ahead of the clock, or not a time at all, counts as now.
   else if (last) next = before(earlier(last.updatedAt, now.toISOString()), OVERLAP_MS);
@@ -113,7 +116,7 @@ export async function syncFromHq(deps: Deps): Promise<number> {
     if (await trySend(deps, item)) sent.add(item);
   }
 
-  const left = waiting.filter((item) => !sent.has(item)).map((item) => item.task);
+  const left = waiting.filter((item) => !sent.has(item));
   const from = nextFrom(state, tasks, left, now);
   // A conflict means another run saved its place, which is as good.
   if (from !== state.from) await deps.store.commit([{ path: STATE, patch: { from }, version: found.version }]);
