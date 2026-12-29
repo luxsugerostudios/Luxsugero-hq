@@ -161,6 +161,12 @@ describe("requestMessage", () => {
     assert.deepEqual(buttons(message).map((b: any) => [b.text.text, b.action_id, b.value]), [["Accept", "request_accept", "r1"]]);
   });
 
+  it("has no Accept button without a date", () => {
+    const message: any = requestMessage("r1", { ...item, dueDate: null }, "Sample", "new");
+    assert.deepEqual(labels(message), []);
+    assert.match(shown(message.blocks), /No due date/);
+  });
+
   it("has no button once accepted", () => {
     const message: any = requestMessage("r1", item, "Sample", "accepted");
     assert.deepEqual(labels(message), []);

@@ -4,7 +4,7 @@ import { BUCKET_IDS } from "../../src/lib/orbit.ts";
 import { checkerFor, personOf } from "../../src/lib/proof.ts";
 import type { BrandId, InboxItem, Task, TaskHistory } from "../../src/lib/types.ts";
 import type { Write } from "./store.ts";
-import { cleanText, cutTitle } from "./text.ts";
+import { cleanText, cutText, cutTitle } from "./text.ts";
 
 export type Form = { title: string; ownerId: string; dueDate: string; brand: BrandId | null; note: string };
 
@@ -87,11 +87,17 @@ export function newRequest(id: string, form: Form, actorId: string, now: string)
   return [{ path: `inbox/${id}`, set: request, mustExist: false }];
 }
 
-/** The task ID comes from the request, so a request can only become one task. */
-export function acceptRequest(item: InboxItem, version: string, personId: string, now: string, today: string): Write[] {
+/**
+ * The task ID comes from the request, so a request can only become one task.
+ * Null when the request has no date, as every task needs one.
+ */
+export function acceptRequest(item: InboxItem, version: string, personId: string, now: string, today: string): Write[] | null {
+  const { dueDate, brand } = item;
+  if (!dueDate) return null;
   const id = `slack-accept-${item.id}`;
-  const { title, dueDate, brand } = item;
-  const task = { id, title, ownerId: personId, dueDate, brand, note: "", inboxId: item.id };
+  const title = cutTitle(clean(item.title));
+  // The details can hold the link back to the Slack message.
+  const task = { id, title, ownerId: personId, dueDate, brand, note: clean(item.details), inboxId: item.id };
   return [
     openTask(task, now, today),
     { path: `inbox/${item.id}`, patch: { status: "picked_up", taskId: id, updatedAt: now }, version },
@@ -139,7 +145,7 @@ export function finishTask(
     id: proofId,
     parentType: "task",
     parentId: task.id,
-    name: guessName(link).replaceAll("@", "").slice(0, NAME_LIMIT) || "Link",
+    name: cutText(`Proof: ${guessName(link).replaceAll("@", "") || "Link"}`, NAME_LIMIT),
     url: link,
     addedBy: actorOf(actorId),
     addedAt: now,

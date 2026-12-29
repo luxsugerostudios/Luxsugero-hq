@@ -99,7 +99,7 @@ describe("acceptRequest", () => {
     dueDate: "2027-01-04", brand: "fh", status: "new", response: null, note: null, taskId: null,
     createdAt: now, updatedAt: now,
   };
-  const [made, inbox, event] = acceptRequest(item, "v1", "abhay", now, today);
+  const [made, inbox, event] = acceptRequest(item, "v1", "abhay", now, today)!;
 
   it("makes one task for the request, due when the request is", () => {
     assert.equal(made.path, "tasks/slack-accept-r1");
@@ -107,8 +107,20 @@ describe("acceptRequest", () => {
     const { title, ownerId, dueDate, brand, inboxId, note, via } = data(made);
     assert.deepEqual(
       { title, ownerId, dueDate, brand, inboxId, note, via },
-      { title: "Sample quote", ownerId: "abhay", dueDate: "2027-01-04", brand: "fh", inboxId: "r1", note: "", via: "slack" },
+      { title: "Sample quote", ownerId: "abhay", dueDate: "2027-01-04", brand: "fh", inboxId: "r1", note: "For the fair", via: "slack" },
     );
+  });
+
+  it("cleans the title and details, and cuts the title", () => {
+    const dirty = { ...item, title: `Ask @studio ${"x".repeat(200)}`, details: "See <https://example.com/p1|the message>, mail a@b.co" };
+    const { title, note } = data(acceptRequest(dirty, "v1", "abhay", now, today)![0]);
+    assert.ok(title.startsWith("Ask studio x"));
+    assert.equal(title.length, 180);
+    assert.equal(note, "See the message (https://example.com/p1), mail (email removed)");
+  });
+
+  it("refuses a request with no date", () => {
+    assert.equal(acceptRequest({ ...item, dueDate: null }, "v1", "abhay", now, today), null);
   });
 
   it("marks the request picked up only if it has not changed", () => {
@@ -161,7 +173,7 @@ describe("finishTask", () => {
     assert.equal(rest.length, 0);
     assert.deepEqual(proof, {
       path: "attachments/p1",
-      set: { id: "p1", parentType: "task", parentId: "t1", name: "final-banner", url, addedBy: "hari-om", addedAt: now },
+      set: { id: "p1", parentType: "task", parentId: "t1", name: "Proof: final-banner", url, addedBy: "hari-om", addedAt: now },
       mustExist: false,
     });
     assert.equal(patch.path, "tasks/t1");
@@ -189,7 +201,7 @@ describe("finishTask", () => {
   it("keeps an @ in the link but not in the name, which is cut to 120", () => {
     const [proof] = finish(`https://example.com/@${"n".repeat(200)}`)!;
     assert.ok(data(proof).url.includes("@"));
-    assert.equal(data(proof).name, "n".repeat(120));
+    assert.equal(data(proof).name, `Proof: ${"n".repeat(113)}`);
   });
 
   it("refuses a bad or too long link", () => {

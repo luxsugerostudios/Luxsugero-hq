@@ -158,7 +158,8 @@ export function requestMessage(
 ): { text: string; blocks: object[] } {
   const accepted = state === "accepted";
   const extra = accepted ? "You accepted this." : "";
-  const buttons = accepted ? [] : [button("Accept", "request_accept", id)];
+  // A request with no date cannot become a task.
+  const buttons = accepted || !item.dueDate ? [] : [button("Accept", "request_accept", id)];
   return message(`New request from ${firstName(raiserName)}`, item, item.createdAt.slice(0, 10), extra, buttons);
 }
 
