@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { COMPANY_AREA, canApprove, canApproveRoutine, isDecidable, isRoutineApproved, type Action, type Routine } from "../../orchestrator/core/actions.mjs";
-import { formatStamp } from "../lib/dates";
+import { formatStamp, kolkataDay, stampToKolkataDay, weekBounds } from "../lib/dates";
 import { useHqContext } from "../lib/hq";
 import { ACTION_KIND_LABEL, ACTION_STATUS_LABEL } from "../lib/labels";
 import { firstName, orgSeat } from "../lib/orbit";
@@ -46,12 +46,22 @@ export function ApprovalsPanel() {
   const newRoutines = routines.filter((item) => item.approvedVersion !== item.version);
   const otherRoutines = routines.filter((item) => !newRoutines.includes(item));
 
+  const { start, end } = weekBounds(kolkataDay());
+  const thisWeek = (stamp: string | null) => {
+    const day = stamp ? stampToKolkataDay(stamp) : "";
+    return Boolean(day && day >= start && day <= end);
+  };
+  const closed = hq.data.tasks.filter((task) => task.status === "done" && thisWeek(task.closedAt));
+  const decided = actions.filter((item) => item.approverKind !== "routine" && thisWeek(item.decidedAt)).length;
+  const unapproved = actions.filter((item) => item.alreadyDone && thisWeek(item.createdAt)).length;
+
   return (
     <section aria-labelledby="approvals-heading" className="approvals">
       <div className="section-head big-head">
         <h2 id="approvals-heading">Approvals</h2>
         <p className="meta">What agents want to do, and a record of what they did.</p>
       </div>
+      <p className="meta">This week: {closed.filter((task) => task.proofId).length} of {closed.length} finished tasks have proof, {decided} {decided === 1 ? "request" : "requests"} decided, {unapproved} done without approval.</p>
       {hq.logState === "off" ? (
         <p className="banner error" role="alert">The activity log is not switched on yet. Publish the latest firestore.rules in the Firebase console, then reload.</p>
       ) : null}
@@ -103,6 +113,12 @@ export function ApprovalsPanel() {
   );
 }
 
+/** Shown once something has waited more than a day. */
+function Waiting({ since }: { since: string }) {
+  const days = Math.floor((Date.now() - Date.parse(since)) / 86_400_000);
+  return days >= 1 ? <p className="ask-flag is-wait">Waiting {days} {days === 1 ? "day" : "days"}</p> : null;
+}
+
 /** One waiting request. Approve is one click; Reject opens a note, then one more. */
 export function ActionCard({ action }: { action: Action }) {
   const hq = useHqContext();
@@ -119,6 +135,7 @@ export function ActionCard({ action }: { action: Action }) {
   return (
     <article className={action.alreadyDone ? "ask is-late" : "ask"}>
       {action.alreadyDone ? <p className="ask-flag">Done without approval</p> : null}
+      {action.status === "proposed" ? <Waiting since={action.createdAt} /> : null}
       <h4>{action.summary}</h4>
       <p className="meta">{ACTION_KIND_LABEL[action.kind]} · {where} · {formatStamp(action.createdAt)}</p>
       {action.detail ? <p className="ask-detail">{action.detail}</p> : null}
@@ -179,6 +196,7 @@ function RoutineCard({ routine }: { routine: Routine }) {
   const names = useNames();
   const [busy, setBusy] = useState(false);
   const approved = isRoutineApproved(routine);
+  const newVersion = routine.approvedVersion !== routine.version;
   const changed = Boolean(routine.approvedVersion) && routine.approvedVersion !== routine.version;
   const set = (active: boolean) => {
     setBusy(true);
@@ -193,6 +211,7 @@ function RoutineCard({ routine }: { routine: Routine }) {
       <p className="meta">
         {changed ? "Changed since it was approved" : approved ? `Approved by ${names.person(routine.approvedBy ?? "founder")}` : routine.approvedVersion || routine.approvedBy ? "Off" : "Never approved"}
       </p>
+      {newVersion && routine.updatedAt ? <Waiting since={routine.updatedAt} /> : null}
       <details>
         <summary>Read its instructions</summary>
         <p className="ask-detail">{routine.instructions}</p>

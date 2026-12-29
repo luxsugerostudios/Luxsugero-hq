@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { dueOf } from "../lib/due";
+import { DueSelect } from "./ui/DueSelect";
 import { canApproveRoutine, type Action } from "../../orchestrator/core/actions.mjs";
 import { formatDay, formatStamp, kolkataDay } from "../lib/dates";
 import { useHqContext } from "../lib/hq";
@@ -75,9 +77,9 @@ export function AgentDrawer({ agentId, onOpen, onClose }: { agentId: string; onO
               className="agent-give"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!title.trim()) return;
+                if (!title.trim() || !dueDate) return;
                 setBusy(true);
-                const task = makeTask({ title: title.trim(), ownerId: agent.id, givenDate: today, dueDate: dueDate || null, brand: brandOfAgent(agent.id) });
+                const task = makeTask({ title: title.trim(), ownerId: agent.id, givenDate: today, dueDate: dueOf(dueDate), brand: brandOfAgent(agent.id) });
                 void hq.saveTask(task, `Assigned to ${agent.name}`)
                   .then(() => { setTitle(""); setDueDate(""); })
                   .catch(() => undefined)
@@ -87,8 +89,8 @@ export function AgentDrawer({ agentId, onOpen, onClose }: { agentId: string; onO
               <h4>Give a task</h4>
               <input aria-label="Task" placeholder={`What should ${agent.name} do?`} value={title} maxLength={180} onChange={(event) => setTitle(event.target.value)} />
               <div className="row">
-                <input type="date" aria-label="Due date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
-                <button type="submit" className="primary" disabled={busy || !title.trim()}>Give task</button>
+                <DueSelect value={dueDate} onChange={setDueDate} />
+                <button type="submit" className="primary" disabled={busy || !title.trim() || !dueDate}>Give task</button>
               </div>
               {unowned.length ? (
                 <select

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { formatDay, kolkataDay } from "../../lib/dates";
 import { useHqContext } from "../../lib/hq";
 import { orgSeat } from "../../lib/orbit";
+import { isDropped } from "../../lib/tasks";
 import { LANES } from "../../lib/types";
 import { actorName } from "../TasksPanel";
 import { PersonPicker } from "./PersonPicker";
@@ -11,7 +12,8 @@ import { ProofLink, useProof } from "./ProofDialog";
 export function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const hq = useHqContext();
   const { finish } = useProof();
-  const task = hq.data.tasks.find((item) => item.id === taskId);
+  const task = hq.data.tasks.find((item) => item.id === taskId) ?? hq.data.dropped.find((item) => item.id === taskId);
+  const dropped = Boolean(task && isDropped(task));
   const [note, setNote] = useState(task?.note ?? "");
   const [longTerm, setLongTerm] = useState(Boolean(task?.longTerm));
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -41,7 +43,8 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () =>
           {` · ${task.lane ?? "todo"}`}
           {task.via === "slack" ? " · Given in Slack" : ""}
         </p>
-        {task.status === "done" ? (
+        {dropped ? <p className="meta">Closed as no longer needed.</p> : null}
+        {task.status === "done" && !dropped ? (
           <p className="meta">
             {task.doneBy ? `Done by ${actorName(task.doneBy, hq.data.people)} · ` : ""}
             <ProofLink task={task} />
@@ -56,6 +59,9 @@ export function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () =>
             >
               {task.status === "done" ? "Reopen task" : "Mark done"}
             </button>
+            {hq.isAdmin && task.status === "open" ? (
+              <button type="button" className="ghost" onClick={() => void hq.dropTask(task).then(onClose).catch(() => undefined)}>No longer needed</button>
+            ) : null}
             {hq.isAdmin ? (
               confirmDelete ? (
                 <>

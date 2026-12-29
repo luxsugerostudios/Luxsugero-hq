@@ -4,7 +4,7 @@
  *
  * The browser never calls Kraya. This script uses the Admin SDK, which
  * bypasses security rules, and writes only stage counts plus the public
- * board fields. It does not read inbox, directives, private leads, or emails.
+ * totals, never task titles. It does not read inbox, directives, private leads, or emails.
  *
  *   export GOOGLE_APPLICATION_CREDENTIALS=/absolute/path/outside/the/repo.json
  *   node scripts/publish-public-snapshot.mjs
@@ -56,6 +56,7 @@ const tasks = docs(taskSnap).map((row) => ({
   note: "",
   brand: row.brand ?? null,
   inboxId: null,
+  dropped: row.dropped === true,
   createdAt: String(row.createdAt?.toDate?.() ?? row.createdAt ?? ""),
   updatedAt: String(row.updatedAt?.toDate?.() ?? row.updatedAt ?? ""),
 }));

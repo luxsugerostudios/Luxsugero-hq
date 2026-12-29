@@ -39,7 +39,7 @@ Google sign-in is already enabled, and `luxsugerostudios.github.io` is already a
 
 What the rules do:
 
-- `people`, `tasks`, `agents`, `brands`, and `leads` are world-readable.
+- `people`, `agents`, `brands`, and `leads` are world-readable. `tasks`, their history, and `inbox` are for the signed-in team.
 - Writes on those collections require `request.auth.token.email == 'luxsugerostudios@gmail.com'` and `request.auth.token.email_verified == true`.
 - Public `leads` documents cannot contain name, email, phone, source, or price fields.
 - `directives` (founder messages from before the activity log) are readable and writable only by that account.
@@ -93,7 +93,7 @@ Admins (Hari Om and Shrishti) need their email in **both** `admins` and `members
 
 ## Public view and Kraya
 
-The presentation route is `#/public` (for example `https://luxsugerostudios.github.io/Luxsugero-hq/#/public`). It reads only `public/snapshot`. That document has open, overdue, and shipped counts, brand names and status, crew first names and titles, task titles with owner first names, the orbit names, and Kraya stage counts. It has no emails, notes, history, inbox, prices, or lead names.
+The presentation route is `#/public` (for example `https://luxsugerostudios.github.io/Luxsugero-hq/#/public`). It reads only `public/snapshot`. That document has open, overdue, and shipped counts, brand names and status, crew first names and titles, task counts per person and per day, the orbit names, and Kraya stage counts. It has no task titles, emails, notes, history, inbox, prices, or lead names.
 
 A signed-in admin republishes `public/snapshot` from the dashboard. From the HQ machine, with the service-account JSON kept outside the repo:
 
@@ -160,6 +160,8 @@ Behavior:
 - It prints counts only. It does not print names or directive text.
 - What agents do goes in `actions`. See "Actions and routines" below. `directives` is kept only so old messages can be copied into the log.
 - A task pushed as `done` without proof is not closed. The script lists it as "needs attention" and saves the rest of the file.
+- A new task without an owner or a due date is saved and listed the same way, so the bot can ask for what is missing.
+- A task closed as no longer needed is left alone until a person reopens it in HQ.
 - Lead identity goes only under `private.leads`.
 
 Partial morning file:
@@ -193,7 +195,7 @@ Partial morning file:
 }
 ```
 
-Do not put customer names, emails, phones, or prices in `people`, `tasks`, `agents`, `brands`, or `leads`. Agent focus, task titles, and brand headlines are public.
+Do not put customer names, emails, phones, or prices in `people`, `tasks`, `agents`, `brands`, or `leads`. Agent focus and brand headlines are public. Task titles are team-only.
 
 ## Firestore collections
 
@@ -211,7 +213,7 @@ Ids: `hari-om`, `shrishti`, `intikhab`, `mayank`, `gaurav`, `everyone`, `unassig
 
 ### `tasks/{id}`
 
-Public read, founder write.
+Team read, admin write. Members can update their own.
 
 ```json
 {
@@ -229,9 +231,9 @@ Public read, founder write.
 }
 ```
 
-`status` is `open` or `done`. `closedAt` is set when a task is marked done. `longTerm` and `flagAfterDays` are optional. Overdue means the task is open and the Asia/Kolkata calendar days since `givenDate` are greater than `flagAfterDays` when that number is set, otherwise 3. A long-term task (`longTerm: true`, usually `flagAfterDays: 7`) shows a Long-term badge. Optional `note`, `brand` (`stays`, `skybox`, `fh`, `braj`), and `inboxId` are public. Carried means open and the given date is before today.
+`status` is `open` or `done`. `closedAt` is set when a task is marked done. `longTerm` and `flagAfterDays` are optional. Overdue means the task is open and the Asia/Kolkata calendar days since `givenDate` are greater than `flagAfterDays` when that number is set, otherwise 3. A long-term task (`longTerm: true`, usually `flagAfterDays: 7`) shows a Long-term badge. Optional `note`, `brand` (`stays`, `skybox`, `fh`, `braj`), and `inboxId` can be added. Carried means open and the given date is before today.
 
-Finished tasks carry proof. `proofId` is the id of a row in `attachments`; the link itself never goes on the task, because tasks are public. `doneBy` and `doneByKind` (`person` or `agent`) say who did it, `proofCheck` is `pending`, `ok`, or `flagged`, `checker` is who looks at a flagged one, and `startedAt` is the first move to Doing. When the bot finishes a task it sends both rows in one file:
+Finished tasks carry proof. `proofId` is the id of a row in `attachments`; the link itself never goes on the task. `doneBy` and `doneByKind` (`person` or `agent`) say who did it, `proofCheck` is `pending`, `ok`, or `flagged`, `checker` is who looks at a flagged one, and `startedAt` is the first move to Doing. `dropped: true` on a done task means an admin closed it as no longer needed: it needs no proof and counts nowhere, and only a person can set or undo it. When the bot finishes a task it sends both rows in one file:
 
 ```json
 {
@@ -248,7 +250,7 @@ Changes are logged at `tasks/{id}/history/{eventId}`:
 { "personId": "hari-om", "action": "status", "summary": "Marked done", "at": "2026-11-16T04:30:00.000Z" }
 ```
 
-`personId` is `hari-om` (or another roster id), `founder`, or `admin`. The log is public and must not contain an email.
+`personId` is `hari-om` (or another roster id), `founder`, or `admin`. The log is for the team and must not contain an email.
 
 ### `config/roles`
 
@@ -268,7 +270,7 @@ Founder write only. Signed-in admins and members can read it. Shape:
 
 ### `inbox/{id}`
 
-The main bucket. Public read. Registered people can create. Status is `new`, `picked_up`, or `done`.
+The main bucket. Team read. Registered people can create. Status is `new`, `picked_up`, or `done`.
 
 ```json
 {

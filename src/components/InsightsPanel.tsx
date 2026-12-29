@@ -159,7 +159,7 @@ function delta(now: number, before: number, better: "up" | "down") {
   if (now === before) return { text: "same as before", tone: "flat" as const };
   const diff = now - before;
   const good = better === "up" ? diff > 0 : diff < 0;
-  return { text: `${diff > 0 ? "+" : ""}${diff} vs previous`, tone: good ? ("good" as const) : ("bad" as const) };
+  return { text: `${diff > 0 ? "+" : ""}${Math.round(diff * 10) / 10} vs previous`, tone: good ? ("good" as const) : ("bad" as const) };
 }
 
 export function useInsightsModel(period: PeriodId) {
