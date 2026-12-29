@@ -2,7 +2,7 @@ import { cleanFolderMap, folderFor } from "../../orchestrator/core/proof.ts";
 import { kolkataDay } from "../../src/lib/dates.ts";
 import { personOf } from "../../src/lib/proof.ts";
 import type { InboxItem, Task } from "../../src/lib/types.ts";
-import { nameOf, refreshTask, sendRequest, sendTask, sentWrite, slackIdOf, tell, type Deps, type Place } from "./send.ts";
+import { nameOf, refreshTask, sendRequest, sendTask, sentWrite, showAccepted, slackIdOf, tell, type Deps, type Place } from "./send.ts";
 import { verifySlack } from "./slack.ts";
 import { StoreDown, type Write } from "./store.ts";
 import { cleanText, cleanTyped, cutText, draftFrom } from "./text.ts";
@@ -198,11 +198,20 @@ function start(deps: Deps, actor: Actor, press: Press): Promise<void> {
   });
 }
 
+/** Someone who already accepted gets their task's buttons back. Anyone else is told it is taken. */
+async function acceptedBefore(deps: Deps, actor: Actor, press: Press, item: InboxItem | null): Promise<void> {
+  const found = item?.taskId ? await readTask(deps, item.taskId) : null;
+  if (!item || found?.task.status !== "open" || found.task.ownerId !== actor.id) {
+    return tell(deps, actor.slackId, ACCEPTED);
+  }
+  await showAccepted(deps, found.task, nameOf(deps.config.people, personOf(item.raisedBy)), press);
+}
+
 function accept(deps: Deps, actor: Actor, press: Press): Promise<void> {
   return tryTwice(deps, actor, async () => {
     const found = await deps.store.get(`inbox/${press.id}`);
     const item: InboxItem | null = found && { ...found.data, id: press.id };
-    if (!found || item?.status !== "new" || item.taskId) return tell(deps, actor.slackId, ACCEPTED);
+    if (!found || item?.status !== "new" || item.taskId) return acceptedBefore(deps, actor, press, item);
     const assignees = item.assignees ?? [];
     if (!assignees.includes(actor.id)) return tell(deps, actor.slackId, nowWith(deps, assignees[0] ?? "someone-else"));
 
@@ -360,6 +369,18 @@ function helperFor(deps: Deps, actor: Actor, giver: string | undefined): string 
   return order.map((id) => slackIdOf(deps.config.people, id)).find(Boolean);
 }
 
+/** Who signed the "created" event, or asked for the task. Unknown is fine: the note matters more. */
+async function giverOf(deps: Deps, task: Task, history: { action: string; personId: string }[]): Promise<string | undefined> {
+  const created = history.find((event) => event.action === "created");
+  if (created || !task.inboxId) return created?.personId;
+  try {
+    return (await deps.store.get(`inbox/${task.inboxId}`))?.data.raisedBy;
+  } catch (error) {
+    logFailure("request giver", error);
+    return undefined;
+  }
+}
+
 async function saveStuck(deps: Deps, actor: Actor, view: any): Promise<FormResult> {
   const press = readPress(parseJson(view.private_metadata));
   if (!press) return { errors: { line: NO_TASK } };
@@ -370,9 +391,12 @@ async function saveStuck(deps: Deps, actor: Actor, view: any): Promise<FormResul
   const checked = check(deps, actor, found);
   if ("refused" in checked) return { errors: { line: checked.refused } };
   const { task } = checked;
-  const logged = await deps.store.commit(stuckNote(task, actor.id, line, deps.now().toISOString()));
+  const [logged, giver] = await Promise.all([
+    deps.store.commit(stuckNote(task, actor.id, line, deps.now().toISOString())),
+    giverOf(deps, task, history),
+  ]);
   if (logged === "conflict") throw new StoreDown("nothing saved");
-  const helper = helperFor(deps, actor, history.find((event) => event.action === "created")?.personId);
+  const helper = helperFor(deps, actor, giver);
   const text = `${actor.name} is stuck on ${task.title}: ${line}`;
   return { after: async () => void (helper && (await tell(deps, helper, text))) };
 }

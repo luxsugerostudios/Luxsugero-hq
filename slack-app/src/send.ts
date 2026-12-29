@@ -86,6 +86,17 @@ export async function sendRequest(deps: Deps, item: InboxItem, raiserName: strin
   await sendOnce(deps, `request-${item.id}`, item.assignees[0], raiserName, message);
 }
 
+/** Turns an accepted request's message into the task's, for when that did not happen on Accept. */
+export async function showAccepted(deps: Deps, task: Task, raiserName: string, place: Place): Promise<void> {
+  const sent = await deps.store.get(sentPath(task.id));
+  const giverName = sent?.data.giverName ?? raiserName;
+  const message = taskMessage(task, giverName, task.lane === "doing" ? "doing" : "accepted");
+  await deps.slack("chat.update", { channel: place.channel, ts: place.ts, ...message });
+  if (sent) return;
+  const record = sentWrite(task.id, task.ownerId, giverName, place, deps.now().toISOString());
+  await deps.store.commit([{ ...record, mustExist: false }]);
+}
+
 /** Shows a task's new state in its message. */
 export async function refreshTask(deps: Deps, task: Task, state: "doing" | "done", place: Place): Promise<void> {
   const sent = await deps.store.get(sentPath(task.id));

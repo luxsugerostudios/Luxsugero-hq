@@ -526,9 +526,55 @@ describe("requests", () => {
     assert.equal(update.text, "You accepted a task from Mayank: Sample banner");
     assert.deepEqual(buttons(update), ["Start", "Done", "I'm stuck"]);
 
+    const commits = t.store.commits.length;
     await press(t, "UGAU", "request_accept", "slack-V1");
-    assert.deepEqual(t.called("chat.postMessage").at(-1), { channel: "UGAU", text: ACCEPTED });
+    assert.equal(t.store.commits.length, commits);
     assert.equal(t.store.paths(`tasks/${id}/history`).length, 1);
+  });
+
+  it("brings back the task's buttons when the message was not updated", async () => {
+    const t = await asked();
+    const id = "slack-accept-slack-V1";
+    t.failing.add("chat.update");
+    await press(t, "UGAU", "request_accept", "slack-V1");
+    t.failing.clear();
+    const sent = t.called("chat.postMessage").length;
+
+    await press(t, "UGAU", "request_accept", "slack-V1");
+    const update = t.called("chat.update").at(-1);
+    assert.deepEqual([update.channel, update.ts], [DM, TS]);
+    assert.equal(update.text, "You accepted a task from Mayank: Sample banner");
+    assert.deepEqual(buttons(update), ["Start", "Done", "I'm stuck"]);
+
+    t.store.patch(`tasks/${id}`, { lane: "doing" });
+    await press(t, "UGAU", "request_accept", "slack-V1");
+    assert.deepEqual(buttons(t.called("chat.update").at(-1)), ["Done", "I'm stuck"]);
+    assert.equal(t.called("chat.postMessage").length, sent);
+  });
+
+  it("records the message of a task accepted in HQ, and writes nothing else", async () => {
+    const t = await asked();
+    t.store.put("tasks/t7", task({ id: "t7", ownerId: "gaurav" }));
+    t.store.patch("inbox/slack-V1", { status: "picked_up", taskId: "t7" });
+    const before = t.store.commits.length;
+    await press(t, "UGAU", "request_accept", "slack-V1");
+    assert.deepEqual(t.store.commits.slice(before).map((writes) => writes.map((write) => write.path)), [["slackTasks/t7"]]);
+    const { giverName, ts } = t.store.data("slackTasks/t7");
+    assert.deepEqual([giverName, ts], ["Mayank Sample", TS]);
+    assert.equal(t.called("chat.update")[0].text, "You accepted a task from Mayank: Sample banner");
+  });
+
+  it("only says it was accepted when the task is closed or someone else's", async () => {
+    const t = await asked();
+    t.store.patch("inbox/slack-V1", { status: "picked_up", taskId: "t7" });
+    const before = t.store.commits.length;
+    for (const fields of [{ ownerId: "gaurav", status: "done" }, { ownerId: "shrishti" }]) {
+      t.store.put("tasks/t7", task({ id: "t7", ...fields }));
+      await press(t, "UGAU", "request_accept", "slack-V1");
+      assert.deepEqual(t.called("chat.postMessage").at(-1), { channel: "UGAU", text: ACCEPTED });
+    }
+    assert.equal(t.called("chat.update").length, 0);
+    assert.equal(t.store.commits.length, before);
   });
 
   it("records the message, so the timer does not send the task again", async () => {
@@ -812,6 +858,43 @@ describe("I'm stuck", () => {
       assert.deepEqual(t.called("chat.postMessage").map((body) => body.channel), [receiver]);
     });
   }
+
+  /** Shrishti asked for this one, and Mayank accepted it. */
+  function acceptedTask(t: Setup) {
+    given(t, { inboxId: "r1" });
+    t.store.docs.delete("tasks/t1/history/t1-created");
+    t.store.put("inbox/r1", { raisedBy: "shrishti", status: "picked_up", taskId: "t1" });
+  }
+
+  it("tells whoever asked, when the task began as a request", async () => {
+    const t = setup();
+    acceptedTask(t);
+    await stuck(t, "UMAY", "no photos");
+    await t.settle();
+    assert.deepEqual(t.called("chat.postMessage").map((body) => body.channel), ["USHRI"]);
+  });
+
+  it("still logs it and tells Hari Om when the request is missing or cannot be read", async () => {
+    for (const spoil of [
+      (t: Setup) => void t.store.docs.delete("inbox/r1"),
+      (t: Setup) => void t.store.broken.add("inbox/r1"),
+    ]) {
+      const t = setup();
+      acceptedTask(t);
+      spoil(t);
+      assert.deepEqual(await (await stuck(t, "UMAY", "no photos")).json(), CLEAR);
+      await t.settle();
+      assert.equal(t.store.paths("tasks/t1/history/").length, 1);
+      assert.deepEqual(t.called("chat.postMessage").map((body) => body.channel), ["UHARI"]);
+    }
+  });
+
+  it("does not read the request when the giver is known", async () => {
+    const t = setup();
+    given(t, { inboxId: "r1" });
+    await stuck(t, "UMAY", "no photos");
+    assert.equal(t.store.reads, 2);
+  });
 
   it("does not say it was sent when nothing was logged", async () => {
     const t = setup();
