@@ -48,6 +48,21 @@ export function isOverdue(
   return status === "open" && diffDays(givenDate, today) > overdueAfter(flagAfterDays, longTerm);
 }
 
+export type LateFields = {
+  status: string;
+  givenDate: string;
+  dueDate: string | null;
+  flagAfterDays: number | null;
+  longTerm: boolean;
+};
+
+/** The one rule for "late". A due date decides on its own; a task without one is late once it has been open too long. */
+export function isLate(task: LateFields, today: string): boolean {
+  if (task.status !== "open") return false;
+  if (task.dueDate) return task.dueDate < today;
+  return isOverdue(task.status, task.givenDate, today, task.flagAfterDays, task.longTerm);
+}
+
 /** Still open after the day it was given. */
 export function isCarriedForward(
   status: string,

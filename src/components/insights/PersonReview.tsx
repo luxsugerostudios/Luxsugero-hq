@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { closedDay, kpis, PERIODS, windowFor, type PeriodId } from "../../lib/analytics";
-import { diffDays, formatDay, isOverdue } from "../../lib/dates";
+import { diffDays, formatDay, isLate } from "../../lib/dates";
 import { useHqContext } from "../../lib/hq";
 import { ORG, orgSeat } from "../../lib/orbit";
 import { visibleTasks } from "../../lib/tasks";
@@ -81,7 +81,7 @@ export function PersonReview({ today, onOpen }: { today: string; onOpen?: (id: s
         <div><b>{pct(k.onTimeRate)}</b><span>{k.datedClosed ? `${k.onTimeClosed} of ${k.datedClosed} on time` : "on time"}</span></div>
         <div><b>{k.medianCycleDays ?? "—"}</b><span>median days to close</span></div>
         <div><b>{open.length}</b><span>open now</span></div>
-        <div><b>{open.filter((t) => isOverdue("open", t.givenDate, today, t.flagAfterDays, t.longTerm) || (t.dueDate !== null && t.dueDate < today)).length}</b><span>late now</span></div>
+        <div><b>{open.filter((t) => isLate(t, today)).length}</b><span>late now</span></div>
       </div>
 
       <div className="pr-cols">

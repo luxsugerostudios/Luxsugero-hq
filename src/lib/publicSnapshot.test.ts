@@ -116,3 +116,22 @@ test("Kraya board keeps stage order and drops a non-kraya doc", () => {
   assert.equal(JSON.stringify(board).includes("@"), false);
   assert.equal(JSON.stringify(board).includes("Hidden"), false);
 });
+
+test("public totals and each person's count use the due date for lateness", () => {
+  const base: Task = {
+    id: "a", title: "A", ownerId: "hari-om", givenDate: "2026-12-18", dueDate: null, status: "open", lane: "todo",
+    closedAt: null, longTerm: false, flagAfterDays: null, note: "", brand: null, inboxId: null, createdAt: "", updatedAt: "",
+  };
+  const snapshot = buildPublicSnapshot({
+    people: [{ id: "hari-om", name: "Hari Om", role: "", order: 1 }],
+    tasks: [
+      { ...base, title: "Due next month", dueDate: "2027-01-16" },
+      { ...base, id: "b", title: "Due yesterday", givenDate: "2026-12-28", dueDate: "2026-12-28" },
+      { ...base, id: "c", title: "No date, old" },
+    ],
+    agents: [], brands: [], pipelines: [],
+    today: "2026-12-29",
+  });
+  assert.equal(snapshot.overdue, 2);
+  assert.equal(snapshot.crew.find((row) => row.name === "Hari")?.late, 2);
+});

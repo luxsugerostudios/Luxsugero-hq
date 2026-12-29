@@ -1,10 +1,9 @@
-import { daysOpen, isOverdue } from "../../lib/dates";
-import type { Task } from "../../lib/types";
+import { daysOpen, isLate, type LateFields } from "../../lib/dates";
 
-export function AgeBadge({ task, today }: { task: Pick<Task, "status" | "givenDate" | "flagAfterDays" | "longTerm">; today: string }) {
-  const late = isOverdue(task.status, task.givenDate, today, task.flagAfterDays, task.longTerm);
+export function AgeBadge({ task, today }: { task: LateFields; today: string }) {
+  const late = isLate(task, today);
   const days = daysOpen(task.givenDate, today);
   const tone = late ? "age-late" : days < 3 ? "age-fresh" : "age-mid";
-  const label = late ? "Overdue" : days < 3 ? "Under 3 days" : "3 to 5 days";
+  const label = `${late ? "Late, open" : "Open"} ${days} ${days === 1 ? "day" : "days"}`;
   return <span className={`age-badge ${tone}`} title={label}>{days}d</span>;
 }
