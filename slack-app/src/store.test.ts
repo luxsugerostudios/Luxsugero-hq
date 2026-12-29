@@ -177,6 +177,21 @@ test("getMany reads in one call and keeps the order asked for", async () => {
   assert.equal(calls.length, 1);
 });
 
+test("getMany refuses a short or broken answer", async () => {
+  const read = (rows: object[]) => new Store(google, fake(() => [200, rows]).fetchFn).getMany(["tasks/a", "tasks/b"]);
+  const a = { found: found("tasks/a", {}) };
+  const b = { missing: `${ROOT}/tasks/b` };
+  await assert.rejects(read([a, b, { error: { code: 503 } }]), down);
+  await assert.rejects(read([a]), down);
+  await assert.rejects(read([]), down);
+});
+
+test("query refuses an error inside its answer", async () => {
+  const rows = [{ document: found("tasks/a", {}) }, { error: { code: 503 } }];
+  const { fetchFn } = fake(() => [200, rows]);
+  await assert.rejects(new Store(google, fetchFn).query("tasks", []), down);
+});
+
 test("query filters, orders and limits", async () => {
   const { fetchFn, calls } = fake(() => [
     200,

@@ -69,6 +69,12 @@ function toWrite(write: Write, name: string): object {
   };
 }
 
+/** A streamed answer can fail part way and still say 200. */
+function whole(rows: any[], action: string): any[] {
+  if (rows.some((row) => row.error)) throw new StoreDown(`${action}: broken answer`);
+  return rows;
+}
+
 function structuredQuery(collectionId: string, where: Where[], orderBy?: string, limit?: number): object {
   const filters = where.map(([field, op, value]) => ({
     fieldFilter: { field: { fieldPath: fieldPath(field) }, op, value: encode(value) },
@@ -133,9 +139,17 @@ export class Store {
     const names = paths.map((path) => this.name(path));
     const { status, body } = await this.call(`${this.url()}:batchGet`, { documents: names });
     if (status !== 200) throw new StoreDown(`getMany: http ${status}`);
-    const byName = new Map<string, Doc>();
-    for (const { found } of body) if (found) byName.set(found.name, toDoc(found));
-    return names.map((name) => byName.get(name) ?? null);
+    const byName = new Map<string, Doc | null>();
+    for (const { found, missing } of whole(body, "getMany")) {
+      if (found) byName.set(found.name, toDoc(found));
+      if (missing) byName.set(missing, null);
+    }
+    return names.map((name) => {
+      const doc = byName.get(name);
+      // Only Firestore saying "missing" means there is no document.
+      if (doc === undefined) throw new StoreDown("getMany: short answer");
+      return doc;
+    });
   }
 
   /** `collection` may be nested, such as "tasks/ID/history". */
@@ -150,7 +164,7 @@ export class Store {
     const query = { structuredQuery: structuredQuery(collectionId, where, orderBy, limit) };
     const { status, body } = await this.call(`${this.url(parts.join("/"))}:runQuery`, query);
     if (status !== 200) throw new StoreDown(`query: http ${status}`);
-    return body
+    return whole(body, "query")
       .filter((row: any) => row.document)
       .map(({ document }: any) => ({ id: document.name.split("/").pop(), ...toDoc(document) }));
   }
