@@ -37,6 +37,11 @@ export async function tell(deps: Deps, slackId: string, text: string): Promise<v
   await deps.slack("chat.postMessage", { channel: slackId, text: escapeText(text) });
 }
 
+/** Never logs the message or the input: either can hold private text. */
+export function logFailure(label: string, error: unknown): void {
+  console.error(`${label}: ${error instanceof Error ? error.constructor.name : "unknown"}`);
+}
+
 const sentPath = (key: string) => `slackTasks/${key}`;
 
 /** Records a task's message as already sent. */
@@ -72,7 +77,9 @@ async function sendOnce(deps: Deps, key: string, ownerId: string, giverName: str
     await deps.store.commit([{ path, patch: { claimedAt: RELEASED } }]).catch(() => {});
     throw error;
   }
-  await deps.store.commit([{ path, patch: { channel: sent.channel, ts: sent.ts } }]);
+  // The message is out, so failing to record it is not a failed send.
+  const record = { path, patch: { channel: sent.channel, ts: sent.ts } };
+  await deps.store.commit([record]).catch((error) => logFailure("record message", error));
 }
 
 /** Messages the owner about a task, once. */

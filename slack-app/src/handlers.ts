@@ -2,7 +2,7 @@ import { cleanFolderMap, folderFor } from "../../orchestrator/core/proof.ts";
 import { kolkataDay } from "../../src/lib/dates.ts";
 import { personOf } from "../../src/lib/proof.ts";
 import type { InboxItem, Task } from "../../src/lib/types.ts";
-import { nameOf, refreshTask, sendRequest, sendTask, sentWrite, showAccepted, slackIdOf, tell, type Deps, type Place } from "./send.ts";
+import { logFailure, nameOf, refreshTask, sendRequest, sendTask, sentWrite, showAccepted, slackIdOf, tell, type Deps, type Place } from "./send.ts";
 import { verifySlack } from "./slack.ts";
 import { StoreDown, type Write } from "./store.ts";
 import { cleanText, cleanTyped, cutText, draftFrom } from "./text.ts";
@@ -18,6 +18,9 @@ const CHANGED = "This task changed in HQ. Try again.";
 const ACCEPTED = "This request was already accepted.";
 const NO_DATE = "This request has no due date. Add one in HQ first.";
 const HQ_DOWN = "HQ did not answer. Try again in a minute.";
+const FIRST_SAVED = "The first version was already saved. Close this form and change it in HQ.";
+const NOBODY_TOLD = "Saved in HQ, but nobody was told. Tell someone yourself.";
+const notSent = (name: string) => `Saved in HQ, but the message to ${name} was not sent. Tell them yourself.`;
 const NO_TASK = "Close this form and press the button again.";
 const notSaved = (next: string) => `HQ did not answer, so this may not be saved. ${next}`;
 
@@ -25,16 +28,12 @@ type Actor = { slackId: string; id: string; name: string };
 /** The task or request a button belongs to, and the message it was on. */
 type Press = Place & { id: string };
 type Found = { task: Task; version: string };
-type FormResult = { errors: Record<string, string> } | { after: () => Promise<void> };
+/** `after` runs once the form is answered. */
+type FormResult = { errors: Record<string, string>; after?: () => Promise<void> } | { after: () => Promise<void> };
 
 const json = (body: object) => Response.json(body);
 const empty = () => new Response(null, { status: 200 });
 const onlyYou = (text: string) => json({ response_type: "ephemeral", text });
-
-/** Never logs the message or the input: either can hold private text. */
-function logFailure(label: string, error: unknown): void {
-  console.error(`${label}: ${error instanceof Error ? error.constructor.name : "unknown"}`);
-}
 
 function background(deps: Deps, label: string, work: Promise<unknown>): void {
   deps.later(work.catch((error) => logFailure(label, error)));
@@ -198,20 +197,30 @@ function start(deps: Deps, actor: Actor, press: Press): Promise<void> {
   });
 }
 
-/** Someone who already accepted gets their task's buttons back. Anyone else is told it is taken. */
-async function acceptedBefore(deps: Deps, actor: Actor, press: Press, item: InboxItem | null): Promise<void> {
-  const found = item?.taskId ? await readTask(deps, item.taskId) : null;
-  if (!item || found?.task.status !== "open" || found.task.ownerId !== actor.id) {
-    return tell(deps, actor.slackId, ACCEPTED);
+/** The tasks made from a request. HQ saves the task first, and does not always name it on the request. */
+async function tasksFrom(deps: Deps, item: InboxItem): Promise<Task[]> {
+  if (item.taskId) {
+    const found = await readTask(deps, item.taskId);
+    return found ? [found.task] : [];
   }
-  await showAccepted(deps, found.task, nameOf(deps.config.people, personOf(item.raisedBy)), press);
+  const found = await deps.store.query("tasks", [["inboxId", "EQUAL", item.id]]);
+  return found.map(({ id, data }) => ({ ...data, id }));
+}
+
+/** Someone who already accepted gets their task's buttons back. Anyone else is told it is taken. */
+async function acceptedBefore(deps: Deps, actor: Actor, press: Press, item: InboxItem, tasks: Task[]): Promise<void> {
+  const own = tasks.find((task) => task.status === "open" && task.ownerId === actor.id);
+  if (!own) return tell(deps, actor.slackId, ACCEPTED);
+  await showAccepted(deps, own, nameOf(deps.config.people, personOf(item.raisedBy)), press);
 }
 
 function accept(deps: Deps, actor: Actor, press: Press): Promise<void> {
   return tryTwice(deps, actor, async () => {
     const found = await deps.store.get(`inbox/${press.id}`);
-    const item: InboxItem | null = found && { ...found.data, id: press.id };
-    if (!found || item?.status !== "new" || item.taskId) return acceptedBefore(deps, actor, press, item);
+    if (!found) return tell(deps, actor.slackId, ACCEPTED);
+    const item: InboxItem = { ...found.data, id: press.id };
+    const tasks = await tasksFrom(deps, item);
+    if (item.status !== "new" || item.taskId || tasks.length) return acceptedBefore(deps, actor, press, item, tasks);
     const assignees = item.assignees ?? [];
     if (!assignees.includes(actor.id)) return tell(deps, actor.slackId, nowWith(deps, assignees[0] ?? "someone-else"));
 
@@ -303,20 +312,54 @@ async function answerForm(deps: Deps, label: string, work: Promise<FormResult>, 
     if (error instanceof StoreDown) return { errors: whenDown };
     throw error;
   });
+  if (result.after) background(deps, label, result.after());
   if ("errors" in result) return json({ response_action: "errors", errors: result.errors });
-  background(deps, label, result.after());
   return json({ response_action: "clear" });
 }
 
 const savedBy = (write: Write): any => ("set" in write ? write.set : null);
 
-/** Saves something new. When this form already saved it, returns what was saved then. */
-async function createOnce(deps: Deps, writes: Write[]): Promise<any> {
-  if ((await deps.store.commit(writes)) === "ok") return savedBy(writes[0]);
-  const found = await deps.store.get(writes[0].path);
+/** What a person fills in, as a task and as a request keep it. */
+const TASK_FIELDS = ["title", "ownerId", "dueDate", "brand", "note"];
+const REQUEST_FIELDS = ["title", "assignees", "dueDate", "brand", "details"];
+
+const isTask = (path: string) => path.startsWith("tasks/");
+
+function sameFields(path: string, saved: any, sent: any): boolean {
+  const fields = isTask(path) ? TASK_FIELDS : REQUEST_FIELDS;
+  return fields.every((field) => JSON.stringify(saved[field]) === JSON.stringify(sent[field]));
+}
+
+/**
+ * Saves a form's task or request once. A form sent again gets what it saved the first time, and whether that is the same.
+ * The marker is shared by both kinds, so changing the person cannot save one of each.
+ */
+async function createOnce(deps: Deps, viewId: string, writes: Write[], at: string) {
+  const { path } = writes[0];
+  const sent = savedBy(writes[0]);
+  const marker = { path: `slackState/form-${viewId}`, set: { path, at }, mustExist: false };
+  if ((await deps.store.commit([...writes, marker])) === "ok") return { path, data: sent, same: true };
+  const savedPath: string = (await deps.store.get(marker.path))?.data.path ?? path;
+  const found = await deps.store.get(savedPath);
   // A busy database also answers "conflict", and then nothing is saved.
   if (!found) throw new StoreDown("nothing saved");
-  return found.data;
+  return { path: savedPath, data: found.data, same: savedPath === path && sameFields(path, found.data, sent) };
+}
+
+/** Nothing sends a request or a stuck note again, so when sending fails the sender is told. */
+async function sendOrAdmit(deps: Deps, actor: Actor, name: string, sending: Promise<void>): Promise<void> {
+  try {
+    await sending;
+  } catch (error) {
+    await tell(deps, actor.slackId, notSent(name));
+    throw error;
+  }
+}
+
+async function sendNew(deps: Deps, actor: Actor, path: string, data: any): Promise<void> {
+  if (isTask(path)) return sendTask(deps, data, actor.name);
+  const name = nameOf(deps.config.people, data.assignees[0]);
+  await sendOrAdmit(deps, actor, name, sendRequest(deps, data, actor.name));
 }
 
 async function saveNew(deps: Deps, actor: Actor, view: any): Promise<FormResult> {
@@ -329,12 +372,12 @@ async function saveNew(deps: Deps, actor: Actor, view: any): Promise<FormResult>
   if (Object.keys(errors).length) return { errors };
 
   const id = `slack-${view.id}`;
-  if (canAssign(actor.id, form.ownerId)) {
-    const task = await createOnce(deps, newTask(id, form, actor.id, at, today));
-    return { after: () => sendTask(deps, { ...task, id }, actor.name) };
-  }
-  const item = await createOnce(deps, newRequest(id, form, actor.id, at));
-  return { after: () => sendRequest(deps, { ...item, id }, actor.name) };
+  const assigns = canAssign(actor.id, form.ownerId);
+  const writes = assigns ? newTask(id, form, actor.id, at, today) : newRequest(id, form, actor.id, at);
+  const { path, data, same } = await createOnce(deps, view.id, writes, at);
+  // The first version is saved either way, so its message goes out either way.
+  const after = () => sendNew(deps, actor, path, { ...data, id });
+  return same ? { after } : { errors: { title: FIRST_SAVED }, after };
 }
 
 async function historyOf(deps: Deps, taskId: string) {
@@ -366,7 +409,7 @@ async function saveDone(deps: Deps, actor: Actor, view: any): Promise<FormResult
 /** Whoever gave the task, else Hari Om, else Abhay. Never the person who is stuck. */
 function helperFor(deps: Deps, actor: Actor, giver: string | undefined): string | undefined {
   const order = [personOf(giver ?? ""), "hari-om", "abhay"].filter((id) => id !== actor.id);
-  return order.map((id) => slackIdOf(deps.config.people, id)).find(Boolean);
+  return order.find((id) => slackIdOf(deps.config.people, id));
 }
 
 /** Who signed the "created" event, or asked for the task. Unknown is fine: the note matters more. */
@@ -391,12 +434,16 @@ async function saveStuck(deps: Deps, actor: Actor, view: any): Promise<FormResul
   const checked = check(deps, actor, found);
   if ("refused" in checked) return { errors: { line: checked.refused } };
   const { task } = checked;
-  const [logged, giver] = await Promise.all([
-    deps.store.commit(stuckNote(task, actor.id, line, deps.now().toISOString())),
-    giverOf(deps, task, history),
-  ]);
+  const logged = await deps.store.commit(stuckNote(task, actor.id, line, deps.now().toISOString()));
   if (logged === "conflict") throw new StoreDown("nothing saved");
-  const helper = helperFor(deps, actor, giver);
   const text = `${actor.name} is stuck on ${task.title}: ${line}`;
-  return { after: async () => void (helper && (await tell(deps, helper, text))) };
+  return { after: async () => sendStuck(deps, actor, await giverOf(deps, task, history), text) };
+}
+
+async function sendStuck(deps: Deps, actor: Actor, giver: string | undefined, text: string): Promise<void> {
+  const { people } = deps.config;
+  const helper = helperFor(deps, actor, giver);
+  const slackId = helper && slackIdOf(people, helper);
+  if (!slackId) return tell(deps, actor.slackId, NOBODY_TOLD);
+  await sendOrAdmit(deps, actor, nameOf(people, helper), tell(deps, slackId, text));
 }
