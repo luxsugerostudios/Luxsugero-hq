@@ -26,11 +26,13 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
   writeBatch,
   type DocumentData,
+  type Firestore,
   type Query,
 } from "firebase/firestore";
 import { FOUNDER_EMAIL, isFirebaseConfigured } from "../firebaseConfig";
@@ -159,6 +161,21 @@ export function useHqContext(): HqValue {
   const value = useContext(HqContext);
   if (!value) throw new Error("HQ context is missing");
   return value;
+}
+
+class RequestTaken extends Error {}
+
+/** Saves the task and closes its request together, so a request accepted in Slack at the same moment makes only one task. */
+async function saveRequestAsTask(db: Firestore, item: InboxItem, taskId: string, task: DocumentData, link: { taskId?: string }): Promise<void> {
+  const request = doc(db, "inbox", item.id);
+  await runTransaction(db, async (transaction) => {
+    const current = (await transaction.get(request)).data();
+    if (!current || current.taskId || current.status !== item.status) {
+      throw new RequestTaken("This request was already accepted or changed.");
+    }
+    transaction.set(doc(db, "tasks", taskId), task);
+    transaction.update(request, { status: "picked_up", ...link, updatedAt: task.updatedAt });
+  });
 }
 
 function codeOf(error: unknown): string {
@@ -931,15 +948,8 @@ export function HqProvider({ children }: { children: ReactNode }) {
           createdAt: now,
           updatedAt: now,
         };
-        await setDoc(doc(services.db, "tasks", taskId), taskPayload(task)).catch((error: unknown) => {
-          setActionError(readable(error));
-          throw error;
-        });
-        await updateDoc(doc(services.db, "inbox", item.id), {
-          status: "picked_up",
-          updatedAt: now,
-        }).catch((error: unknown) => {
-          setActionError(readable(error));
+        await saveRequestAsTask(services.db, item, taskId, taskPayload(task), {}).catch((error: unknown) => {
+          setActionError(error instanceof RequestTaken ? error.message : readable(error));
           throw error;
         });
         await writeHistory(taskId, "accepted", "Accepted from the main bucket");
@@ -981,16 +991,8 @@ export function HqProvider({ children }: { children: ReactNode }) {
           createdAt: now,
           updatedAt: now,
         };
-        await setDoc(doc(services.db, "tasks", taskId), taskPayload(task)).catch((error: unknown) => {
-          setActionError(readable(error));
-          throw error;
-        });
-        await updateDoc(doc(services.db, "inbox", item.id), {
-          status: "picked_up",
-          taskId,
-          updatedAt: now,
-        }).catch((error: unknown) => {
-          setActionError(readable(error));
+        await saveRequestAsTask(services.db, item, taskId, taskPayload(task), { taskId }).catch((error: unknown) => {
+          setActionError(error instanceof RequestTaken ? error.message : readable(error));
           throw error;
         });
         await writeHistory(taskId, "created", `Converted from the main bucket for ${ownerId}`);

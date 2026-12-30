@@ -27,7 +27,9 @@ export function matchOwner(token: string, people: RosterName[]): string | null {
   const needle = token.trim().toLowerCase();
   if (!needle) return null;
   const hit = people.find((person) => first(person.name) === needle || person.name.toLowerCase() === needle);
-  return hit?.id ?? null;
+  if (hit) return hit.id;
+  const leading = people.filter((person) => person.name.toLowerCase().startsWith(`${needle} `));
+  return leading.length === 1 ? leading[0].id : null;
 }
 
 function nextWeekday(today: string, weekday: string): string {

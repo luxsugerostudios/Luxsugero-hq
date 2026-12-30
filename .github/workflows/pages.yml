@@ -37,11 +37,12 @@ jobs:
             exit 1
           fi
 
+      # The Slack app is checked in its pull request, so it cannot hold up the site.
       - name: Test
-        run: npm test
+        run: npm run test:hq
 
       - name: Firestore rules
-        run: npm run test:rules
+        run: npm run test:rules:hq
 
       - name: Check seeds
         run: npm run check:seed
